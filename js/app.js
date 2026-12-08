@@ -1,16 +1,62 @@
-/* app.js —— Akari Designer · Main Program Layer (Web port of akari_app.py)
+/* app.js —— Akari Designer · Main Program Layer (Web port of akari_app.py v1.3.0)
  * Main window (Design Mode) and entrance of the web app.
  *   · 2 Design Approaches: Lights First(以灯定数) / Clues First(以数验题)
  *   · Attribute of cells (0/1/2/3/4/No Clue/Not Wall & Hole)
  *   · 「×」 marks (Design aid), Reference cell, Symmetry options,
  *     Flip the Board, Undo (Ctrl+Z), Naming, Automatic file names,
  *     Solvability/Uniqueness determination, Difficulty evaluation,
- *     Dig for Hard!, I/O of .akari files and .png/.bmp graphs, Akari Bank.
+ *     Dig for Hard!, I/O of .akari files and .png/.bmp graphs,
+ *     Akari Bank, Akari Graph Bank, shareable links, accounts (v1.3.0).
  */
 "use strict";
 
+// ---------------- Small bridges to the logic layer ----------------
+// web-logic exposes both bare globals and window.AkariCore; the UI accepts
+// either, so an older core.js keeps the page usable.
+function _core() { return window.AkariCore || window; }
+function _maxDim() {
+    const c = window.AkariCore;
+    if (c && typeof c.MAX_DIM === "number") return c.MAX_DIM;
+    try { if (typeof MAX_DIM === "number") return MAX_DIM; } catch (e) { /* not loaded */ }
+    return 100;
+}
+function _validClueCount(p) {
+    const c = _core();
+    if (typeof c.validClueCount === "function") return c.validClueCount(p);
+    if (typeof c.valid_clue_count === "function") return c.valid_clue_count(p);
+    let n = 0;
+    for (const [k, v] of p.clue_active) {
+        const [r, col] = unRC(k);
+        if (v && p.grid[r][col] === WALL && p.clues.has(k)) n++;
+    }
+    return n;
+}
+function _adjacentWhitePairs(p) {
+    const c = _core();
+    if (typeof c.adjacentWhitePairs === "function") return c.adjacentWhitePairs(p);
+    let n = 0;
+    for (let r = 0; r < p.rows; r++)
+        for (let col = 0; col < p.cols; col++) {
+            if (p.grid[r][col] !== WHITE) continue;
+            if (col + 1 < p.cols && p.grid[r][col + 1] === WHITE) n++;
+            if (r + 1 < p.rows && p.grid[r + 1][col] === WHITE) n++;
+        }
+    return n;
+}
+function _noClueMultiple(p) {
+    const c = _core();
+    if (typeof c.noClueMultiple === "function") return c.noClueMultiple(p);
+    if (typeof c.no_clue_multiple === "function") return c.no_clue_multiple(p);
+    for (const [k, v] of p.clues) {
+        const [r, col] = unRC(k);
+        if (v && p.grid[r][col] === WALL && p.clue_active.get(k) !== false) return false;
+    }
+    return _adjacentWhitePairs(p) >= 1;
+}
+const _accounts = () => window.AkariAccounts || null;
+const _urls = () => window.AkariUrls || null;
+
 class AkariDesignerApp {
-    static MAX_DIM = 50;
     static UNDO_CAP = 60;          // max operations that can be undone
 
     // Cell attributes under 「Clues First」 (the sequence is also that when right-clicking)
@@ -31,47 +77,143 @@ class AkariDesignerApp {
         this.solveWin = null;      // main Test Mode window (locks the board)
         this.solveWins = [];       // independent Test windows from Akari Bank
         this.settingsDlg = null;
+        this.settingsTab = null;
         this.digDlg = null;
         this.digOpen = false;      // digging dialog open (undo disabled, board read-only)
         this.libraryWin = null;
+        this.graphWin = null;
+        this.loginWin = null;
+        this.profileWin = null;
         this.extDirHandle = null;  // File System Access handle of the External Bank
+        this.extGraphDirHandle = null;
+        this.graphExtFiles = new Map();
         this._dig_undo = null;     // snapshot of clues before digging
         this._undo_stack = [];     // snapshots before operations
         this.marks = new Set();    // 「×」 marks on the design board (not saved into .akari files)
         this._verified_unique = false;
+        this._diff_busy = false;
+        this.currentSource = null; // {kind:'local'|'ext', name} — for 「Save in place」
+        this.vault = null;
+        this.account = null;
 
         this.paradigm = "lights";  // lights=Lights First, walls=Clues First
         this.edit_tool = "wall";
+        this.add_count = 1;
 
         this._bindToolbar();
         this._buildEditRow();
         this.board = new BoardView(document.getElementById("boardArea"), this);
         this.statusEl = document.getElementById("statusText");
-        this.zoomBar = makeZoomBar(() => this.board.zoom, (v) => this.board.set_zoom(v));
+        this.zoomBar = makeZoomBar(() => this.board.zoom, (v) => this._set_zoom(v));
         document.getElementById("zoomHost").appendChild(this.zoomBar);
         this.board.onzoom = () => this.zoomBar.refresh();
 
         this.puzzle = new Puzzle(10, 10);
         this.board.build(this.puzzle);
-        this.applyThemeAll();
-
-        document.addEventListener("keydown", (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-                const t = e.target;
-                if (t && (t.tagName === "INPUT" && !["checkbox", "radio", "range"].includes(t.type)
-                          || t.tagName === "TEXTAREA")) return;   // keep native undo in text fields
-                e.preventDefault();
-                this.undo();
-            }
-        });
-
+        this._sync_span_ceiling();
+        // Put the first status text in place BEFORE the automatic zoom is
+        // measured: the status bar is part of the layout, and on a phone its
+        // wrapped text takes real space that the 10 × 10 board must not use.
         this.status("Ready." +
                     "\nClick any cell on the board to record it as 「Reference Cell」, " +
                     "you can operate in「Add/Del Rows/Cols ▾」 based on it." +
                     "\n「Design Approach」 can be switched whenever you like.");
+        this._auto_zoom_first_load();
+        this.applyThemeAll();
+
+        document.addEventListener("keydown", (e) => {
+            const t = e.target;
+            const typing = t && ((t.tagName === "INPUT" &&
+                                  !["checkbox", "radio", "range", "button"].includes(t.type))
+                                 || t.tagName === "TEXTAREA" || t.isContentEditable);
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+                if (typing) return;   // keep native undo in text fields
+                e.preventDefault();
+                this.undo();
+            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                e.preventDefault();
+                this.save_puzzle();
+            } else if (e.key === "Escape" && !typing) {
+                if (document.querySelector(".dlg-overlay,.solve-overlay")) return;
+                if (this.anchor !== null) { e.preventDefault(); this.clear_anchor(); }
+            }
+        });
+        window.addEventListener("resize", () => {
+            if (!S.zoom) {
+                clearTimeout(this._fitTimer);
+                this._fitTimer = setTimeout(() => this._auto_zoom_first_load(true), 150);
+            }
+        });
+
+        this._refresh_account_widgets();
+        this._initAccounts();
+
+        // A shared link 「…/#akari/<cols>/<rows>/<body>」 puts that puzzle on
+        // the board the moment the page opens (quest: 打开即做题).
+        this._openFromHash();
+        window.addEventListener("hashchange", () => this._openFromHash());
     }
 
+    // ---------------- Link that opens a puzzle ----------------
+    _openFromHash() {
+        const hash = String(location.hash || "").replace(/^#/, "");
+        if (!hash) return;
+        let text = hash;
+        try { text = decodeURIComponent(hash); } catch (e) { /* keep it raw */ }
+        const U = _urls();
+        if (!U || typeof U.readUrl !== "function") return;
+        let got;
+        try {
+            got = U.readUrl(text);
+        } catch (e) {
+            this.status("This link could not be read: " + ((e && e.message) || e));
+            return;
+        }
+        this._adopt_puzzle(got.puzzle, null, "", "a shared link");
+        this.status(`Opened from a link: ${got.info.rows} × ${got.info.cols}, ` +
+                    `${got.info.clues} clues.`);
+    }
+
+    _syncHash() {
+        /* The address bar always shows the shareable link of the board, so it
+         * can be copied from there as well as from 「Share the Link」. */
+        const U = _urls();
+        if (!U || typeof U.puzzleUrl !== "function") return;
+        if (!this.puzzle || !this.puzzle.white_count()) return;
+        try {
+            const url = U.puzzleUrl(this.puzzle);
+            const frag = url.slice(url.indexOf("#"));
+            history.replaceState(null, "", frag);
+        } catch (e) { /* the address bar is a convenience, never a failure */ }
+    }
+
+    // ---------------- Status & zoom ----------------
     status(t) { this.statusEl.textContent = t; }
+
+    _set_zoom(v) {
+        this.board.set_zoom(v);
+        S.zoom = Math.round(v);
+        save_settings();
+    }
+
+    _auto_zoom_first_load(again = false) {
+        /* Mobile rule (quest, mobile section): on the first load, choose the
+         * zoom at which a 10 × 10 board AND the status bar are completely
+         * visible instead of blindly using 100 %. From the available board
+         * area (the status bar and the toolbar already take their space) and
+         * the board's 100 % cell size:
+         *     zoom = min(areaW / (10 × cell), areaH / (10 × cell)) × 100
+         * Desktops stay at 100 % because the fit is only allowed to shrink the
+         * view, never to enlarge it; the user can change the zoom at any time
+         * afterwards (then S.zoom is stored and the automatic rule stops). */
+        if (S.zoom) { this.board.set_zoom(S.zoom); return; }
+        const area = document.getElementById("boardArea");
+        const w = (area && area.clientWidth) || Math.max(200, window.innerWidth - 24);
+        const h = (area && area.clientHeight) || Math.max(160, window.innerHeight - 260);
+        const fit = BoardView.zoom_for_fit(this.board.base_cs, this.puzzle.rows,
+                                           this.puzzle.cols, w, h);
+        this.board.set_zoom(Math.min(100, fit));
+    }
 
     // ---------------- Toolbar wiring ----------------
     _bindToolbar() {
@@ -86,13 +228,27 @@ class AkariDesignerApp {
         $("btnUndo").addEventListener("click", () => this.undo());
         $("btnUndoDig").addEventListener("click", () => this.undo_dig());
         $("btnClearLights").addEventListener("click", () => this.clear_lights());
+        $("btnClearClues").addEventListener("click", () => this.clear_all_clues());
         $("btnBackup").addEventListener("click", () => this.open_backup());
         $("btnOpen").addEventListener("click", () => this.open_puzzle());
+        $("btnOpenLink").addEventListener("click", () => this.open_url());
         $("btnImportImg").addEventListener("click", () => this.import_image());
         $("btnSave").addEventListener("click", () => this.save_puzzle());
         $("btnQuickSave").addEventListener("click", () => this.quick_save_library());
         $("btnLibrary").addEventListener("click", () => this.open_library());
+        $("btnGraphBank").addEventListener("click", () => this.open_graph_bank());
         $("btnTestMode").addEventListener("click", () => this.enter_solve());
+        this._attachMenu($("btnAccount"), () => this._account_menu_items());
+
+        // ---- How many rows / columns (v1.3.0) ----
+        $("btnCountDown").addEventListener("click", () => this._bump(-1));
+        $("btnCountUp").addEventListener("click", () => this._bump(+1));
+        $("inpCount").addEventListener("change", () => this._clamp_count());
+        $("inpCount").addEventListener("blur", () => this._clamp_count());
+        $("inpCount").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") { e.preventDefault(); this._clamp_count(); $("inpCount").blur(); }
+        });
+
         $("fileOpen").addEventListener("change", async (e) => {
             const f = e.target.files[0];
             e.target.value = "";
@@ -106,32 +262,34 @@ class AkariDesignerApp {
 
         // ---- Add/Del Rows/Cols menu ----
         this._attachMenu($("btnAddDel"), [
-            { label: "Add 1 Row", sub: [
-                { label: "Add 1 Row ↑↑", fn: () => this.insert_row(0, "top") },
-                { label: "Add 1 Row ↓↓", fn: () => this.insert_row(null, "bottom") },
+            { label: "Add Row(s)", sub: [
+                { label: "Add Row(s) ↑↑  (at the top)", fn: () => this.insert_row(0, "top") },
+                { label: "Add Row(s) ↓↓  (at the bottom)", fn: () => this.insert_row(null, "bottom") },
                 { sep: true },
-                { label: "Add 1 Row ↑", fn: () => this.insert_row_rel("above") },
-                { label: "Add 1 Row ↓", fn: () => this.insert_row_rel("below") },
+                { label: "Add Row(s) ↑  (beside the reference cell)", fn: () => this.insert_row_rel("above") },
+                { label: "Add Row(s) ↓  (beside the reference cell)", fn: () => this.insert_row_rel("below") },
             ]},
-            { label: "Add 1 Col", sub: [
-                { label: "Add 1 Col ←←", fn: () => this.insert_col(0, "leftmost") },
-                { label: "Add 1 Col →→", fn: () => this.insert_col(null, "rightmost") },
+            { label: "Add Col(s)", sub: [
+                { label: "Add Col(s) ←←  (at the left)", fn: () => this.insert_col(0, "leftmost") },
+                { label: "Add Col(s) →→  (at the right)", fn: () => this.insert_col(null, "rightmost") },
                 { sep: true },
-                { label: "Add 1 Col ←", fn: () => this.insert_col_rel("left") },
-                { label: "Add 1 Col →", fn: () => this.insert_col_rel("right") },
+                { label: "Add Col(s) ←  (beside the reference cell)", fn: () => this.insert_col_rel("left") },
+                { label: "Add Col(s) →  (beside the reference cell)", fn: () => this.insert_col_rel("right") },
             ]},
-            { label: "Del 1 Row", sub: [
-                { label: "Del 1 Row ↑↑", fn: () => this.delete_row(0, "top") },
-                { label: "Del 1 Row ↓↓", fn: () => this.delete_row(null, "bottom") },
+            { label: "Del Row(s)", sub: [
+                { label: "Del Row(s) ↑↑  (at the top)", fn: () => this.delete_row(0, "top") },
+                { label: "Del Row(s) ↓↓  (at the bottom)", fn: () => this.delete_row(null, "bottom") },
                 { sep: true },
-                { label: "Del This Row", fn: () => this.delete_row_rel() },
+                { label: "Del This Row  (always 1)", fn: () => this.delete_row_rel() },
             ]},
-            { label: "Del 1 Col", sub: [
-                { label: "Del 1 Col ←←", fn: () => this.delete_col(0, "leftmost") },
-                { label: "Del 1 Col →→", fn: () => this.delete_col(null, "rightmost") },
+            { label: "Del Col(s)", sub: [
+                { label: "Del Col(s) ←←  (at the left)", fn: () => this.delete_col(0, "leftmost") },
+                { label: "Del Col(s) →→  (at the right)", fn: () => this.delete_col(null, "rightmost") },
                 { sep: true },
-                { label: "Del This Col", fn: () => this.delete_col_rel() },
+                { label: "Del This Col  (always 1)", fn: () => this.delete_col_rel() },
             ]},
+            { sep: true },
+            { label: "Clear the Reference Cell  (Esc)", fn: () => this.clear_anchor() },
         ]);
         // ---- Flip the Board menu ----
         this._attachMenu($("btnFlip"), [
@@ -141,11 +299,21 @@ class AkariDesignerApp {
             { label: "Transpose (Main Diag. \\)", fn: () => this.flip_puzzle("d") },
             { label: "Transpose (Anti-Diag. /)", fn: () => this.flip_puzzle("a") },
         ]);
+        // ---- Share the Link menu ----
+        this._attachMenu($("btnShare"), [
+            { label: "Copy the link (opens as a puzzle)", fn: () => this.copy_url(false) },
+            { label: "Show the link...", fn: () => this.copy_url(true) },
+            { label: "Puzzle code: used in the file name", fn: () => this.show_puzzle_code() },
+        ]);
         // ---- Output Akari Graph menu ----
         this._attachMenu($("btnExportImg"), [
-            { label: "(No Lights)", fn: () => this.export_image(false) },
-            { label: "(With Lights)", fn: () => this.export_image(true) },
+            { label: "(No Lights) → Akari Graph Bank", fn: () => this.export_image(false) },
+            { label: "(With Lights) → Akari Graph Bank", fn: () => this.export_image(true) },
+            { sep: true },
+            { label: "(No Lights) → Download", fn: () => this.export_image(false, false) },
+            { label: "(With Lights) → Download", fn: () => this.export_image(true, false) },
         ]);
+        this._syncSpanLabel();
     }
 
     // ---------------- Dropdown menu (one level of submenus) ----------------
@@ -154,6 +322,7 @@ class AkariDesignerApp {
             e.stopPropagation();
             document.querySelectorAll(".menu-pop").forEach(m => m.remove());
             if (btn.disabled) return;
+            const list = (typeof items === "function") ? items() : items;
             const pop = document.createElement("div");
             pop.className = "menu-pop";
             const onDoc = (ev) => { if (!pop.contains(ev.target)) closeAll(); };
@@ -182,10 +351,11 @@ class AkariDesignerApp {
                     const b = document.createElement("button");
                     b.className = "menu-item" + (it.sub ? " has-sub" : "");
                     b.textContent = it.label;
+                    if (it.disabled) b.disabled = true;
                     if (it.sub) {
                         let sub = null;
                         const openSub = () => {
-                            if (sub) return;
+                            if (sub || it.disabled) return;
                             sub = document.createElement("div");
                             sub.className = "menu-sub";
                             buildInto(sub, it.sub);
@@ -201,15 +371,19 @@ class AkariDesignerApp {
                         wrap.addEventListener("mouseenter", openSub);
                         wrap.addEventListener("mouseleave", closeSub);
                     } else {
-                        b.addEventListener("click", () => { closeAll(); it.fn(); });
+                        b.addEventListener("click", () => {
+                            if (it.disabled) return;
+                            closeAll();
+                            it.fn();
+                        });
                     }
                     wrap.appendChild(b);
                     container.appendChild(wrap);
                 }
             };
-            buildInto(pop, items);
-            // v1.2.1: the popup lives on <body> with fixed coordinates —
-            // inside the toolbar row it was clipped away by overflow-x: auto
+            buildInto(pop, list);
+            // The popup lives on <body> with fixed coordinates —
+            // inside the toolbar row it would be clipped by overflow-x: auto
             document.body.appendChild(pop);
             const r = btn.getBoundingClientRect();
             pop.style.left = Math.max(4, Math.min(r.left, window.innerWidth - pop.offsetWidth - 4)) + "px";
@@ -257,10 +431,8 @@ class AkariDesignerApp {
                 this.edit_tool = "s0";
             for (const val of [...AkariDesignerApp.B_STATES, "slight", "smark"])
                 mkRadio(AkariDesignerApp.B_LABELS[val], val);
-            const hint = document.createElement("span");
-            hint.className = "tb-hint";
-            hint.textContent = "(Left-click: Direct Set / Right-click: Switch)";
-            row.appendChild(hint);
+            // v1.3.0: the left/right-click reminder moved to the status bar,
+            // so that the 「Attribute」 row stays short (quest item 6.(1)).
         }
         this._refresh_lock_ui();
     }
@@ -274,6 +446,8 @@ class AkariDesignerApp {
         if (v === "walls") {
             const hidden = [...this.puzzle.clue_active.values()].filter(x => !x).length;
             let tip = "「Clues First」 Approach: Directly put walls and set their attributes!" +
+                      "\nLeft-click: set the attribute chosen on the toolbar; " +
+                      "Right-click: switch to the next attribute." +
                       "\nClues are not counted by lights; putting lights is only for testing.";
             if (hidden)
                 tip += ` CAUTION: ${hidden} fainter clues showed in paler color,` +
@@ -282,7 +456,7 @@ class AkariDesignerApp {
             this.status(tip);
         } else {
             let tip = "「Lights First」 Approach: Put lights to automatically generate or update clues!" +
-                      "\nYou can use 「Dig for hard!」 to reduce clues.";
+                      "\nLeft-click: set / paint the chosen tool; Right-click: remove a wall or a hole.";
             if (this._clues_diverge())
                 tip += " CAUTION:Current clues not matched with the lights!" +
                        "\nYou can set how Clues update when putting lights or removing a cell" +
@@ -301,6 +475,7 @@ class AkariDesignerApp {
             if (el.tagName === "INPUT" || el.tagName === "BUTTON") el.disabled = locked;
             else el.querySelectorAll("input,button").forEach(x => { x.disabled = locked; });
         });
+        // The number stepper is a span: its own inputs/buttons are included above.
         let title = `Akari Designer —— v${APP_VERSION} —— Design Mode (by Acxis_Official)`;
         if (locked) title += "(In Test Mode: Board Protected)";
         document.title = title;
@@ -330,124 +505,267 @@ class AkariDesignerApp {
         }
     }
 
-    // ---------------- Add Rows/Cols ----------------
-    insert_row(idx, label) {
-        if (this._edit_locked("Add/Del Rows/Cols")) return;
-        const p = this.puzzle;
-        if (p.rows >= AkariDesignerApp.MAX_DIM) {
-            this.status(`No more than ${AkariDesignerApp.MAX_DIM} rows!`);
-            bell();
-            return;
-        }
-        if (idx === null) idx = p.rows;
-        this._push_undo("Add 1 Row");
-        p.grid.splice(idx, 0, new Array(p.cols).fill(WHITE));
-        p.rows++;
-        p.clues = new Map([...p.clues].map(([k, v]) => { const [r, c] = unRC(k); return [RC(r + (r >= idx), c), v]; }));
-        p.clue_active = new Map([...p.clue_active].map(([k, v]) => { const [r, c] = unRC(k); return [RC(r + (r >= idx), c), v]; }));
-        p.lights = new Set([...p.lights].map(k => { const [r, c] = unRC(k); return RC(r + (r >= idx), c); }));
-        this._shift_marks((r, c) => [r + (r >= idx), c]);
-        if (this.anchor && this.anchor[0] >= idx) this.anchor = [this.anchor[0] + 1, this.anchor[1]];
-        this._mark_unverified();
-        this._after_resize();
-        this.status(`Added 1 row at ${label} (${p.rows} × ${p.cols} now).`);
+    clear_anchor() {
+        /* Cancel the Reference Cell (v1.3.0): the Escape key, or
+         * 「Add/Del Rows/Cols ▾ → Clear the Reference Cell」. Right-click keeps
+         * its old meaning, so it never clears the reference cell. */
+        if (this.anchor === null) return;
+        this.anchor = null;
+        this.board.set_anchor(null);
+        this.status("The reference cell has been cleared.");
     }
 
-    insert_col(idx, label) {
+    // ---------------- How many rows / columns (v1.3.0) ----------------
+    _span() {
+        let n = parseInt(this.add_count);
+        if (isNaN(n)) n = 1;
+        return Math.max(1, n);
+    }
+
+    _span_ceiling() {
+        /* The dynamic ceiling: it follows the current board size and the
+         * 100 × 100 limit (quest item 2.(2)). */
+        const p = this.puzzle;
+        return Math.max(1, _maxDim() - Math.min(p.rows, p.cols));
+    }
+
+    _syncSpanLabel() {
+        const n = this._span();
+        const word = n === 1 ? "Row" : "Rows";
+        const btn = document.getElementById("btnAddDel");
+        if (btn) btn.textContent = `Add/Del ${n} ${word}/Cols ▾`;
+    }
+
+    _bump(delta) {
+        /* One click of the little arrows: never pass the dynamic ceiling, and
+         * say why in the status bar when the ceiling is reached. */
+        const cur = this._span();
+        const ceil = this._span_ceiling();
+        const nw = cur + delta;
+        if (nw > ceil) {
+            this.add_count = ceil;
+            document.getElementById("inpCount").value = ceil;
+            this.status(`The number cannot go above ${ceil}: it follows ` +
+                        `the current ${this.puzzle.rows} × ${this.puzzle.cols} board and the ` +
+                        `${_maxDim()} × ${_maxDim()} limit.`);
+            bell();
+            this._syncSpanLabel();
+            return;
+        }
+        if (nw < 1) {
+            this.add_count = 1;
+            document.getElementById("inpCount").value = 1;
+            this.status("At least 1 row or column is added or deleted each time.");
+            bell();
+            this._syncSpanLabel();
+            return;
+        }
+        this.add_count = nw;
+        document.getElementById("inpCount").value = nw;
+        this.status(`The next 「Add/Del Rows/Cols」 acts on ${nw} ` +
+                    `row${nw > 1 ? "s" : ""} or column${nw > 1 ? "s" : ""}.`);
+        this._syncSpanLabel();
+    }
+
+    _clamp_count(silent = false) {
+        /* Pull whatever has been typed back into the legal range. */
+        let n = parseInt(document.getElementById("inpCount").value);
+        if (isNaN(n)) n = 1;
+        const ceil = this._span_ceiling();
+        const n2 = Math.max(1, Math.min(ceil, n));
+        this.add_count = n2;
+        document.getElementById("inpCount").value = n2;
+        if (n2 !== n && !silent)
+            this.status(`Only ${n2} can be added or deleted at once ` +
+                        `(current board, ${_maxDim()} × ${_maxDim()} limit).`);
+        this._syncSpanLabel();
+        return n2;
+    }
+
+    _sync_span_ceiling() {
+        const inp = document.getElementById("inpCount");
+        const ceil = this._span_ceiling();
+        inp.max = ceil;
+        inp.title = `Add up to ${_maxDim()} × ${_maxDim()} now — ${ceil} row(s)/column(s) at a time here.`;
+        const btn = document.getElementById("btnAddDel");
+        if (btn) btn.title = `Add up to ${_maxDim()} × ${_maxDim()} now — acts on the number in 「How many」.`;
+        if (this._span() > ceil) this._clamp_count(true);
+        this._syncSpanLabel();
+    }
+
+    // ---------------- Add Rows/Cols ----------------
+    insert_row(idx, label, n = null, keep_anchor = false) {
+        /* Add `n` rows at idx (None indicates the end). */
         if (this._edit_locked("Add/Del Rows/Cols")) return;
         const p = this.puzzle;
-        if (p.cols >= AkariDesignerApp.MAX_DIM) {
-            this.status(`No more than ${AkariDesignerApp.MAX_DIM} columns!`);
+        n = (n === null || n === undefined) ? this._span() : n;
+        const room = _maxDim() - p.rows;
+        if (room <= 0) {
+            this.status(`No more than ${_maxDim()} rows!`);
             bell();
             return;
         }
-        if (idx === null) idx = p.cols;
-        this._push_undo("Add 1 Column");
-        for (const row of p.grid) row.splice(idx, 0, WHITE);
-        p.cols++;
-        p.clues = new Map([...p.clues].map(([k, v]) => { const [r, c] = unRC(k); return [RC(r, c + (c >= idx)), v]; }));
-        p.clue_active = new Map([...p.clue_active].map(([k, v]) => { const [r, c] = unRC(k); return [RC(r, c + (c >= idx)), v]; }));
-        p.lights = new Set([...p.lights].map(k => { const [r, c] = unRC(k); return RC(r, c + (c >= idx)); }));
-        this._shift_marks((r, c) => [r, c + (c >= idx)]);
-        if (this.anchor && this.anchor[1] >= idx) this.anchor = [this.anchor[0], this.anchor[1] + 1];
+        if (n > room) {
+            this.status(`Only ${room} more row(s) fit: the board cannot pass ${_maxDim()} rows.`);
+            bell();
+            n = room;
+        }
+        if (idx === null) idx = p.rows;
+        this._push_undo(`Add ${n} Row(s)`);
+        p.grid.splice(idx, 0, ...Array.from({ length: n }, () => new Array(p.cols).fill(WHITE)));
+        p.rows += n;
+        const shift = (r) => r + (r >= idx ? n : 0);
+        p.clues = new Map([...p.clues].map(([k, v]) => { const [r, c] = unRC(k); return [RC(shift(r), c), v]; }));
+        p.clue_active = new Map([...p.clue_active].map(([k, v]) => { const [r, c] = unRC(k); return [RC(shift(r), c), v]; }));
+        p.lights = new Set([...p.lights].map(k => { const [r, c] = unRC(k); return RC(shift(r), c); }));
+        this._shift_marks((r, c) => [shift(r), c]);
+        if (this.anchor && this.anchor[0] >= idx && !keep_anchor)
+            this.anchor = [this.anchor[0] + n, this.anchor[1]];
         this._mark_unverified();
         this._after_resize();
-        this.status(`Added 1 column at ${label} (${p.rows} × ${p.cols} now).`);
+        this.status(`Added ${n} row${n > 1 ? "s" : ""} at ${label} ` +
+                    `(${p.rows} × ${p.cols} now).`);
+    }
+
+    insert_col(idx, label, n = null, keep_anchor = false) {
+        if (this._edit_locked("Add/Del Rows/Cols")) return;
+        const p = this.puzzle;
+        n = (n === null || n === undefined) ? this._span() : n;
+        const room = _maxDim() - p.cols;
+        if (room <= 0) {
+            this.status(`No more than ${_maxDim()} columns!`);
+            bell();
+            return;
+        }
+        if (n > room) {
+            this.status(`Only ${room} more column(s) fit: the board cannot pass ${_maxDim()} columns.`);
+            bell();
+            n = room;
+        }
+        if (idx === null) idx = p.cols;
+        this._push_undo(`Add ${n} Column(s)`);
+        for (const row of p.grid) row.splice(idx, 0, ...new Array(n).fill(WHITE));
+        p.cols += n;
+        const shift = (c) => c + (c >= idx ? n : 0);
+        p.clues = new Map([...p.clues].map(([k, v]) => { const [r, c] = unRC(k); return [RC(r, shift(c)), v]; }));
+        p.clue_active = new Map([...p.clue_active].map(([k, v]) => { const [r, c] = unRC(k); return [RC(r, shift(c)), v]; }));
+        p.lights = new Set([...p.lights].map(k => { const [r, c] = unRC(k); return RC(r, shift(c)); }));
+        this._shift_marks((r, c) => [r, shift(c)]);
+        if (this.anchor && this.anchor[1] >= idx && !keep_anchor)
+            this.anchor = [this.anchor[0], this.anchor[1] + n];
+        this._mark_unverified();
+        this._after_resize();
+        this.status(`Added ${n} column${n > 1 ? "s" : ""} at ${label} ` +
+                    `(${p.rows} × ${p.cols} now).`);
     }
 
     // ---------------- Delete Rows/Cols ----------------
-    delete_row(idx, label) {
+    delete_row(idx, label, n = null) {
         if (this._edit_locked("Add/Del Rows/Cols")) return;
         const p = this.puzzle;
-        if (p.rows <= 2) {
+        n = (n === null || n === undefined) ? this._span() : n;
+        const room = p.rows - 2;
+        if (room <= 0) {
             this.status("Please remain at least 2 rows. Cannot delete!");
             bell();
             return;
         }
-        if (idx === null) idx = p.rows - 1;
-        this._push_undo("Del 1 Row");
-        p.grid.splice(idx, 1);
-        p.rows--;
-        const remap = (k) => { const [r, c] = unRC(k); return r === idx ? null : RC(r - (r > idx), c); };
+        if (n > room) {
+            this.status(`Only ${room} row(s) can be deleted: at least 2 rows must remain.`);
+            bell();
+            n = room;
+        }
+        if (idx === null) idx = p.rows - n;
+        idx = Math.max(0, Math.min(idx, p.rows - n));
+        this._push_undo(`Del ${n} Row(s)`);
+        const removed = new Set(Array.from({ length: n }, (_, i) => idx + i));
+        p.grid.splice(idx, n);
+        p.rows -= n;
+        const less = (x) => Array.from(removed).filter(v => v < x).length;
+        const shift = (r) => removed.has(r) ? null : r - less(r);
+        const remap = (k) => { const [r, c] = unRC(k); const r2 = shift(r); return r2 === null ? null : RC(r2, c); };
         p.clues = new Map([...p.clues].map(([k, v]) => [remap(k), v]).filter(([k]) => k !== null));
         p.clue_active = new Map([...p.clue_active].map(([k, v]) => [remap(k), v]).filter(([k]) => k !== null));
         p.lights = new Set([...p.lights].map(remap).filter(k => k !== null));
-        this._shift_marks((r, c) => r === idx ? null : [r - (r > idx), c]);
+        this._shift_marks((r, c) => { const r2 = shift(r); return r2 === null ? null : [r2, c]; });
         if (this.anchor) {
-            if (this.anchor[0] === idx) this.anchor = null;
-            else if (this.anchor[0] > idx) this.anchor = [this.anchor[0] - 1, this.anchor[1]];
+            if (removed.has(this.anchor[0])) this.anchor = null;
+            else if (this.anchor[0] > idx) this.anchor = [shift(this.anchor[0]), this.anchor[1]];
         }
         this._mark_unverified();
         this._after_resize();
-        this.status(`Deleted 1 row at ${label} (${p.rows} × ${p.cols} now).`);
+        this.status(`Deleted ${n} row${n > 1 ? "s" : ""} at ${label} ` +
+                    `(${p.rows} × ${p.cols} now).`);
     }
 
-    delete_col(idx, label) {
+    delete_col(idx, label, n = null) {
         if (this._edit_locked("Add/Del Rows/Cols")) return;
         const p = this.puzzle;
-        if (p.cols <= 2) {
+        n = (n === null || n === undefined) ? this._span() : n;
+        const room = p.cols - 2;
+        if (room <= 0) {
             this.status("Please remain at least 2 columns. Cannot delete!");
             bell();
             return;
         }
-        if (idx === null) idx = p.cols - 1;
-        this._push_undo("Del 1 Column");
-        for (const row of p.grid) row.splice(idx, 1);
-        p.cols--;
-        const remap = (k) => { const [r, c] = unRC(k); return c === idx ? null : RC(r, c - (c > idx)); };
+        if (n > room) {
+            this.status(`Only ${room} column(s) can be deleted: at least 2 columns must remain.`);
+            bell();
+            n = room;
+        }
+        if (idx === null) idx = p.cols - n;
+        idx = Math.max(0, Math.min(idx, p.cols - n));
+        this._push_undo(`Del ${n} Column(s)`);
+        const removed = new Set(Array.from({ length: n }, (_, i) => idx + i));
+        for (const row of p.grid) row.splice(idx, n);
+        p.cols -= n;
+        const less = (x) => Array.from(removed).filter(v => v < x).length;
+        const shift = (c) => removed.has(c) ? null : c - less(c);
+        const remap = (k) => { const [r, c] = unRC(k); const c2 = shift(c); return c2 === null ? null : RC(r, c2); };
         p.clues = new Map([...p.clues].map(([k, v]) => [remap(k), v]).filter(([k]) => k !== null));
         p.clue_active = new Map([...p.clue_active].map(([k, v]) => [remap(k), v]).filter(([k]) => k !== null));
         p.lights = new Set([...p.lights].map(remap).filter(k => k !== null));
-        this._shift_marks((r, c) => c === idx ? null : [r, c - (c > idx)]);
+        this._shift_marks((r, c) => { const c2 = shift(c); return c2 === null ? null : [r, c2]; });
         if (this.anchor) {
-            if (this.anchor[1] === idx) this.anchor = null;
-            else if (this.anchor[1] > idx) this.anchor = [this.anchor[0], this.anchor[1] - 1];
+            if (removed.has(this.anchor[1])) this.anchor = null;
+            else if (this.anchor[1] > idx) this.anchor = [this.anchor[0], shift(this.anchor[1])];
         }
         this._mark_unverified();
         this._after_resize();
-        this.status(`Deleted 1 column at ${label} (${p.rows} × ${p.cols} now).`);
+        this.status(`Deleted ${n} column${n > 1 ? "s" : ""} at ${label} ` +
+                    `(${p.rows} × ${p.cols} now).`);
     }
 
     insert_row_rel(where) {
+        /* Insert beside the reference cell. The setting 「Anchor Inclusive」
+         * decides whether the reference cell's own row is regarded as part
+         * of the block, i.e. whether the reference cell keeps its
+         * coordinate (off = it moves with its content). */
         if (this.anchor === null) { this._need_anchor(); return; }
-        const idx = where === "above" ? this.anchor[0] : this.anchor[0] + 1;
-        this.insert_row(idx, `${where === "above" ? "above" : "below"} the reference cell`);
+        const inclusive = !!S.anchor_inclusive;
+        if (where === "above")
+            this.insert_row(this.anchor[0], "above the reference cell", null, inclusive);
+        else
+            this.insert_row(this.anchor[0] + 1, "below the reference cell");
     }
     insert_col_rel(where) {
         if (this.anchor === null) { this._need_anchor(); return; }
-        const idx = where === "left" ? this.anchor[1] : this.anchor[1] + 1;
-        this.insert_col(idx, `on the ${where === "left" ? "left of" : "right of"} the reference cell`);
+        const inclusive = !!S.anchor_inclusive;
+        if (where === "left")
+            this.insert_col(this.anchor[1], "on the left of the reference cell", null, inclusive);
+        else
+            this.insert_col(this.anchor[1] + 1, "on the right of the reference cell");
     }
     delete_row_rel() {
         if (this.anchor === null) { this._need_anchor(); return; }
-        this.delete_row(this.anchor[0], "the reference cell");
+        this.delete_row(this.anchor[0], "the reference cell", 1);
     }
     delete_col_rel() {
         if (this.anchor === null) { this._need_anchor(); return; }
-        this.delete_col(this.anchor[1], "the reference cell");
+        this.delete_col(this.anchor[1], "the reference cell", 1);
     }
     _need_anchor() {
-        this.status("Please select a 「Reference Cell」 first!");
+        this.status("Please select a 「Reference Cell」 first (left-click any cell).");
         bell();
     }
 
@@ -457,6 +775,7 @@ class AkariDesignerApp {
         this.board.set_anchor(this.anchor);
         document.getElementById("inpRows").value = p.rows;
         document.getElementById("inpCols").value = p.cols;
+        this._sync_span_ceiling();
         this.zoomBar.refresh();
     }
 
@@ -522,7 +841,8 @@ class AkariDesignerApp {
                  marks: new Set(this.marks),
                  name: document.getElementById("inpName").value,
                  anchor: this.anchor ? [...this.anchor] : null,
-                 verified: this._verified_unique };
+                 verified: this._verified_unique,
+                 source: this.currentSource };
     }
     _push_undo(label) {
         /* Save a snapshot BEFORE an operation. Call it at the beginning of
@@ -550,6 +870,7 @@ class AkariDesignerApp {
         document.getElementById("inpName").value = snap.name;
         this.anchor = snap.anchor;
         this._verified_unique = snap.verified;
+        this.currentSource = snap.source || null;
         this._after_resize();
         this._redraw();
         const left = this._undo_stack.length;
@@ -659,6 +980,13 @@ Object.assign(AkariDesignerApp.prototype, {
         return "swhite";
     },
 
+    _mark_under_wall(cell) {
+        /* A wall has just been put on this cell: the 「×」 mark is kept
+         * (locked) or cleared, according to the setting (quest item 6.(2)). */
+        const key = RC(...cell);
+        if (this.marks.has(key) && !S.lock_marks_under_wall) this.marks.delete(key);
+    },
+
     _apply_state(cell, state) {
         /* Set the attribute of one cell (symmetry processing not included). */
         const p = this.puzzle;
@@ -674,7 +1002,10 @@ Object.assign(AkariDesignerApp.prototype, {
             p.clues.set(key, parseInt(state[1]));
             p.clue_active.set(key, true);
         }
-        if (p.grid[r][c] !== WHITE) p.lights.delete(key);
+        if (p.grid[r][c] !== WHITE) {
+            p.lights.delete(key);
+            if (p.grid[r][c] === WALL) this._mark_under_wall(cell);
+        }
     },
 
     _press_walls(cell) {
@@ -729,6 +1060,7 @@ Object.assign(AkariDesignerApp.prototype, {
                 p.grid[r][c] = WALL;
                 p.lights.delete(key);
                 this._update_clue(r, c);
+                this._mark_under_wall([r, c]);
             } else {
                 p.grid[r][c] = WHITE;
                 p.clues.delete(key);
@@ -914,18 +1246,66 @@ Object.assign(AkariDesignerApp.prototype, {
     _mark_unverified() { this._verified_unique = false; },
 
     async clear_lights() {
+        /* Clear every light — with a confirmation, exactly like
+         * 「(Re-)Build the Board」 (quest item 7.(1)). */
         if (this._edit_locked("Clear All Lights")) return;
         if (!this.puzzle.lights.size) {
             this.status("No lights to clear!");
             bell();
             return;
         }
+        if (!await dlgConfirm(
+                "Clear All Lights",
+                `All ${this.puzzle.lights.size} lights will be removed.\n` +
+                "Walls, clues and 「×」 marks are kept.\n\n" +
+                "Continue?\n" +
+                "(「↩ Undo (Ctrl+Z)」 can bring them back.)"))
+            return;
         this._push_undo("Clear All Lights");
+        const n = this.puzzle.lights.size;
         this.puzzle.lights.clear();
         if (this.paradigm === "lights") await this._auto_update_clues();
         this._mark_unverified();
         this._redraw();
-        this.status("All Lights Cleared!");
+        this.status(`All ${n} lights cleared.`);
+    },
+
+    async clear_all_clues() {
+        /* Keep only the walls: drop every clue number, so that the clue
+         * design can start over while the shape of the walls stays
+         * (quest item 7.(2), 「Clues First」). */
+        if (this._edit_locked("Clear All Clues")) return;
+        const p = this.puzzle;
+        if (!p.clues.size) {
+            this.status("No clues to clear!");
+            bell();
+            return;
+        }
+        if (this.paradigm === "lights") {
+            if (!await dlgConfirm(
+                    "Clear All Clues",
+                    "This board is under 「Lights First」, where the clues are " +
+                    "recounted from the lights.\nClearing them here makes " +
+                    "little sense, but it is possible.\n\n" +
+                    "Continue?"))
+                return;
+        }
+        if (!await dlgConfirm(
+                "Clear All Clues",
+                `All ${p.clues.size} clue numbers will be removed; the walls ` +
+                "stay as they are, as 「No Clue」 walls.\n\n" +
+                "This is meant for redesigning the clues of a finished shape " +
+                "(for instance with the same walls but new logic).\n" +
+                "「↩ Undo (Ctrl+Z)」 can bring the clues back."))
+            return;
+        this._push_undo("Clear All Clues");
+        const n = p.clues.size;
+        p.clues.clear();
+        p.clue_active.clear();
+        this._mark_unverified();
+        if (this.paradigm === "lights") await this._auto_update_clues();   // recounted from the lights at once
+        this._redraw();
+        this.status(`All ${n} clues cleared: only the walls remain.`);
     },
 
     async new_puzzle() {
@@ -936,9 +1316,9 @@ Object.assign(AkariDesignerApp.prototype, {
             await dlgAlert("Input Error", "The number of rows and columns must be integers!");
             return;
         }
-        if (!(R >= 2 && R <= AkariDesignerApp.MAX_DIM && Cn >= 2 && Cn <= AkariDesignerApp.MAX_DIM)) {
+        if (!(R >= 2 && R <= _maxDim() && Cn >= 2 && Cn <= _maxDim())) {
             await dlgAlert("Input Error",
-                           `The number of rows and columns must be between 2 and ${AkariDesignerApp.MAX_DIM}(Inclusive)!`);
+                           `The number of rows and columns must be between 2 and ${_maxDim()}(Inclusive)!`);
             return;
         }
         if (!await dlgConfirm("Confirm", "ALL ELEMENTS will be cleared after rebuilding the board, Continue?"))
@@ -949,10 +1329,12 @@ Object.assign(AkariDesignerApp.prototype, {
         this.backup_lights = null;
         this._dig_undo = null;
         this._verified_unique = false;
+        this.currentSource = null;
         this.marks.clear();
         document.getElementById("inpName").value = "";
         this.board.set_anchor(null);
         this.board.build(this.puzzle);
+        this._after_resize();
         this._redraw();
         this.status(`Void board of ${R} × ${Cn} is rebuilt! Please choose the Design Approach and start designing.`);
     },
@@ -1011,10 +1393,35 @@ Object.assign(AkariDesignerApp.prototype, {
 
         this.status(`Solvability determinating (${activeN + (hiddenUsed ? hiddenN : 0)} clues considered)...`);
 
+        // (0) The common sense of the quest, applied before any searching:
+        //     a board without a single usable clue but with 2 adjoining
+        //     Not Wall cells is bound to have MULTIPLE SOLUTIONS.
+        if (_noClueMultiple(tmp)) {
+            this._verified_unique = false;
+            this.status("Determination ①:MULTIPLE SOLUTIONS ✘ (no clue at all)");
+            await dlgAlert(
+                "Solvability Determination",
+                "MULTIPLE SOLUTIONS ✘:\n" +
+                "      There is not a single usable clue, while at least two\n" +
+                "      Not Wall cells share a common edge.\n" +
+                "      Any such board has many solutions — no searching was " +
+                "needed to tell.\n\n" + clueNote);
+            return;
+        }
+
         // (1) Existence: consider walls together with clues
-        const res1 = await runTask("count", { puzzle: tmp.to_dict(), use_clues: true, limit: 2 });
-        const sols = res1.sols.map(sol => new Set(sol.map(([r, c]) => RC(r, c))));
-        const aborted = res1.aborted;
+        let res1;
+        try {
+            res1 = await runDetermine(tmp, true, 2, 8000);
+        } catch (e) {
+            await dlgAlert("Solvability Determination",
+                           "The determination stopped because of an internal error:\n" +
+                           String((e && e.message) || e));
+            return;
+        }
+        const sols = (res1.solutions || []).map(sol =>
+            new Set(sol.map(([r, c]) => RC(r, c))));
+        const aborted = !!res1.aborted;
         if (aborted && !sols.length) {
             this.status("Determination ①: Too large scale, cannot determine in time limit!");
             await dlgAlert("Solvability Determination",
@@ -1023,10 +1430,14 @@ Object.assign(AkariDesignerApp.prototype, {
         }
         if (!sols.length) {
             // Diagnosis: is the cause of NO SOLUTION related to clues or just to the walls
-            const res0 = await runTask("count", { puzzle: p.to_dict(), use_clues: false, limit: 1 });
+            let wallSols = Array.isArray(res1.wallSolutions) ? res1.wallSolutions : null;
+            if (wallSols === null) {
+                try { wallSols = (await runDetermine(p, false, 1, 8000)).solutions || []; }
+                catch (e) { wallSols = []; }
+            }
             this._verified_unique = false;
             this.status("Determination ①:NO SOLUTION ✘ (Under current walls and clues)");
-            const msg = res0.sols.length
+            const msg = wallSols.length
                 ? "NO SOLUTION ✘:\n      There exists some feasible light positions only regarding the walls.\n      But they will all go wrong under current clues!\n      Please change some clues or walls before determinating again."
                 : "NO SOLUTION ✘:\n      There does not exist any feasible light positions even only regarding the walls!\n      Please change some walls before determinating again.";
             await dlgAlert("Solvability Determination", msg + "\n\n" + clueNote);
@@ -1036,17 +1447,16 @@ Object.assign(AkariDesignerApp.prototype, {
         this.backup_lights = S_;
 
         // (2) Uniqueness: consider clues and the walls
-        // (Since v1.2.1 the uniqueness result also refreshes the 「verified」
-        // flag used by the default file name — the role of the removed ②)
+        // (The uniqueness result also refreshes the 「verified」 flag used by
+        // the default file name, taking over the role of Determination ②)
         let uniqMsg;
         if (aborted) {
             uniqMsg = "Uniqueness Determination: Too large scale, cannot determine!";
         } else if (sols.length >= 2) {
             this._verified_unique = false;
             uniqMsg = "MULTIPLE SOLUTIONS for considered clues ✔✘!\nAnother solution has been showed for backup configuration.";
-            const cur = new Set(p.lights);
             const same = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
-            const alt = same(cur, sols[0]) ? sols[1] : sols[0];
+            const alt = same(new Set(p.lights), sols[0]) ? sols[1] : sols[0];
             S_ = alt;
             this.backup_lights = alt;
         } else {
@@ -1055,11 +1465,19 @@ Object.assign(AkariDesignerApp.prototype, {
         }
 
         // (3) Uniqueness only considering the walls
-        const res2 = await runTask("count", { puzzle: p.to_dict(), use_clues: false, limit: 2 });
+        let wallSols2 = Array.isArray(res1.wallSolutions) ? res1.wallSolutions : null;
+        let wallAborted = !!res1.wallAborted;
+        if (wallSols2 === null) {
+            try {
+                const r2 = await runDetermine(p, false, 2, 8000);
+                wallSols2 = r2.solutions || [];
+                wallAborted = !!r2.aborted;
+            } catch (e) { wallSols2 = []; wallAborted = false; }
+        }
         let inherent;
-        if (res2.aborted && res2.sols.length < 2)
+        if (wallAborted && wallSols2.length < 2)
             inherent = "Uniqueness Determination (Only considering the walls): Too large scale, cannot determine!";
-        else if (res2.sols.length >= 2)
+        else if (wallSols2.length >= 2)
             inherent = "MULTIPLE SOLUTIONS when only considering the walls ✔✘!";
         else
             inherent = "UNIQUE SOLUTION even when only considering the walls ✔✔!";
@@ -1072,15 +1490,40 @@ Object.assign(AkariDesignerApp.prototype, {
 
     // ---------------- Determination ②: Difficulty Evaluation ----------------
     async check_difficulty() {
-        this.status("Difficulty evaluating (Priority given to logical deduction)...");
-        const res = await runTask("difficulty", { puzzle: this.puzzle.to_dict() });
-        const d = res.result;
-        if (!d.ok) {
-            this.status("Determination ②:" + d.msg);
-            await dlgAlert("Difficulty Evaluation", d.msg);
+        /* Evaluate the difficulty in the background, with a wall-clock
+         * budget: the interface never freezes on large boards (quest item
+         * 4.(2), cured by running ② through the worker). */
+        if (this._diff_busy) {
+            this.status("The difficulty is already being evaluated — one moment…");
             return;
         }
-        const s = d.stats;
+        const [tmp, activeN, hiddenN, hiddenUsed] = this._judged_puzzle();
+        if (!tmp.white_count()) {
+            await dlgAlert("Cannot Evaluate", "No valid 「Not Wall」 cells!");
+            return;
+        }
+        this._diff_busy = true;
+        const counted = activeN + (hiddenUsed ? hiddenN : 0);
+        this.status(`Difficulty evaluating (${counted} clues considered, up to 6 s)…`);
+        let d;
+        try {
+            d = await runDifficulty(tmp, 6000);
+        } catch (e) {
+            this._diff_busy = false;
+            this.status("Difficulty Evaluation: an internal error occurred.");
+            await dlgAlert("Difficulty Evaluation",
+                           "The evaluation stopped because of an internal error:\n" +
+                           String((e && e.message) || e));
+            return;
+        }
+        this._diff_busy = false;
+        if (!d || !d.ok) {
+            const m = (d && d.msg) || "The evaluation could not be completed.";
+            this.status("Determination ②:" + m.split("\n")[0]);
+            await dlgAlert("Difficulty Evaluation", m);
+            return;
+        }
+        const s = d.stats || {};
         const lines = [
             `Difficulty Coefficient: ${d.score}`,
             `Difficulty Level: ${d.level}`,
@@ -1092,30 +1535,40 @@ Object.assign(AkariDesignerApp.prototype, {
             `     T4 Shallow 「Reductio Ad Absurdum」 × ${s.T4 || 0} (Weighted 25)`,
         ];
         if (d.guesses > 0)
-            lines.push(`     T5 Necessary Assumption Branches       × ${d.guesses} (Weighted 300)`);
+            lines.push(`     T5 Necessary Assumption Branches       × ${d.guesses} (Weighted 120)`);
         else
             lines.push("     No assumptions needed! ✔");
-        lines.push("",
-                   "Difficulty Ranges:",
-                   "     ≤29                                                    NOVICE",
-                   "     30~99                                                EASY",
-                   "     100~299                                            MEDIUM",
-                   "     300~999                                            HARD",
-                   "     ≥1000 (Or Assumption Needed)   EXPERT");
+        lines.push(
+            "",
+            "Where 「shallow」 ends (v1.3.0, quantitatively):",
+            "     T4 = an assumption whose contradiction appears inside ONE",
+            "          propagation closure (assumption depth 1).",
+            "     T5 = a position that needs assumption depth 2 or more;",
+            "          it is counted by the number of branch points on the",
+            "          cheapest path, so a 2-way, 3-way or 4-way choice at",
+            "          the same place still counts ONCE.",
+            "",
+            "Difficulty Ranges:",
+            "     ≤29                                                    NOVICE",
+            "     30~99                                                EASY",
+            "     100~299                                            MEDIUM",
+            "     300~799                                              HARD",
+            "     ≥800 (Or Assumption Needed)      EXPERT");
+        if (d.seconds) lines.push("", `(Took ${Number(d.seconds).toFixed(1)} s.)`);
         this.status(`Determination ②:Difficulty Coefficient ${d.score} → ${d.level}`);
         await dlgAlert("Difficulty Evaluation", lines.join("\n"));
     },
 });
 
 // ============================================================
-// AkariDesignerApp —— Part 4: Digging, File I/O, Graphs, Bank, Settings
+// AkariDesignerApp —— Part 4: Digging, File I/O, Graphs, Banks, Links, Settings
 // ============================================================
 
 Object.assign(AkariDesignerApp.prototype, {
 
     // ---------------- Determination ③: Dig for Hard! ----------------
     open_dig() {
-        if (this.digDlg) return;             // already open
+        if (this.digDlg) { this.digDlg.bringToFront(); return; }
         if (this._edit_locked("Dig for Hard!")) return;
         if (![...this.puzzle.clue_active.values()].some(v => v)) {
             dlgAlert("Cannot Dig", "No valid clues to remove!");
@@ -1178,10 +1631,11 @@ Object.assign(AkariDesignerApp.prototype, {
         return JSON.stringify(d, null, 1);
     },
 
-    _adopt_puzzle(p, paradigm = null, name = "", source = "") {
+    _adopt_puzzle(p, paradigm = null, name = "", source = "", sourceRef = null) {
         /* Load a puzzle into the main interface (Open & Import). */
         this._push_undo("Open/Import a Puzzle");
         this.puzzle = p;
+        this.currentSource = sourceRef || null;
         this.marks.clear();
         if (!["lights", "walls"].includes(paradigm))
             // No metadata → a reasonable deduce: no lights probably leads to 「Clues First」
@@ -1198,14 +1652,43 @@ Object.assign(AkariDesignerApp.prototype, {
         this._verified_unique = false;
         this.board.set_anchor(null);
         this.board.build(this.puzzle);
+        this._after_resize();
         this._redraw();
         this.status(`Opened: ${source}(${p.rows} × ${p.cols}, ${paradigm === "walls" ? "Clues First" : "Lights First"})`);
         this.zoomBar.refresh();
     },
 
     async save_puzzle() {
+        /* Save the board. With 「Save in place」 on, a board that came from
+         * the Local Bank or the External Bank is written straight back into
+         * that entry instead of asking for a new name (quest item 9.(0)). */
+        if (S.save_in_place && this.currentSource &&
+            ["local", "ext"].includes(this.currentSource.kind)) {
+            try {
+                const text = this._save_text();
+                if (this.currentSource.kind === "local") {
+                    const bank = bankLoad();
+                    bank[this.currentSource.name] = text;
+                    bankSave(bank);
+                } else if (this.currentSource.kind === "ext" && this.extDirHandle) {
+                    const fh = await this.extDirHandle.getFileHandle(this.currentSource.name, { create: true });
+                    const w = await fh.createWritable();
+                    await w.write(text);
+                    await w.close();
+                } else {
+                    throw new Error("This board no longer belongs to a writable bank entry.");
+                }
+                this.status(`Saved in place: ${this.currentSource.name}`);
+                this._refresh_library();
+                return;
+            } catch (e) {
+                await dlgAlert("Failed to save!", String((e && e.message) || e));
+                return;
+            }
+        }
         const name = await this.auto_filename();
         downloadBlob(new Blob([this._save_text()], { type: "application/json" }), name + ".akari");
+        this.currentSource = { kind: "download", name: name + ".akari" };
         this.status(`Akari saved: ${name}.akari (Check the Downloads folder)`);
     },
 
@@ -1226,14 +1709,14 @@ Object.assign(AkariDesignerApp.prototype, {
         document.getElementById("fileOpen").click();
     },
 
-    async _load_content(text, sourceName, { ask_lights = true } = {}) {
+    async _load_content(text, sourceName, { ask_lights = true, sourceRef = null } = {}) {
         let p, ui = {};
         try {
             const d = JSON.parse(text);
             ui = (d && typeof d === "object" && d.ui) || {};
             p = Puzzle.from_dict(d);
         } catch (e) {
-            await dlgAlert("Failed to open!", String(e.message || e));
+            await dlgAlert("Failed to open!", String((e && e.message) || e));
             return false;
         }
         if (p.lights.size && ask_lights) {
@@ -1247,8 +1730,81 @@ Object.assign(AkariDesignerApp.prototype, {
             if (ans === null) return false;
             if (!ans) p.lights.clear();
         }
-        this._adopt_puzzle(p, ui.paradigm || null, ui.name || "", sourceName);
+        this._adopt_puzzle(p, ui.paradigm || null, ui.name || "", sourceName, sourceRef);
         return true;
+    },
+
+    // ---------------- Shareable links (v1.3.0) ----------------
+    async open_url() {
+        /* Open a puzzle from its link (quest item 10). */
+        if (this._edit_locked("Open a link")) return;
+        const U = _urls();
+        if (!U || typeof U.readUrl !== "function") {
+            await dlgAlert("Open a Link", "The link layer is not available in this copy.");
+            return;
+        }
+        const text = await dlgLinkPrompt();
+        if (!text) return;
+        let puzzle, info;
+        try {
+            ({ puzzle, info } = U.readUrl(text));
+        } catch (e) {
+            await dlgAlert("Open a Link", String((e && e.message) || e));
+            return;
+        }
+        this._adopt_puzzle(puzzle, null, "", "a shared link");
+        this.status(`Opened from a link: ${info.rows} × ${info.cols}, ` +
+                    `${info.clues} clues.`);
+    },
+
+    async copy_url(show = false) {
+        /* Copy the shareable link of the current board to the clipboard. */
+        const U = _urls();
+        const p = this.puzzle;
+        if (!p.white_count()) {
+            await dlgAlert("Share the Link", "The board has no Not Wall cell yet.");
+            return;
+        }
+        if (!U || typeof U.puzzleUrl !== "function") {
+            await dlgAlert("Share the Link", "The link layer is not available in this copy.");
+            return;
+        }
+        this._syncHash();
+        const url = U.puzzleUrl(p);
+        let holes = 0;
+        for (let r = 0; r < p.rows; r++)
+            for (let c = 0; c < p.cols; c++)
+                if (p.grid[r][c] === OUTSIDE) holes++;
+        let note = "";
+        if (holes)
+            note = `\n\nCAUTION: ${holes} hole(s) cannot be carried by this ` +
+                   "link format; they are sent as plain walls (they block the " +
+                   "light in the same way) and come back as unnumbered walls.";
+        if (p.lights.size)
+            note += "\nThe link carries the puzzle, not the answer, so the " +
+                    "lights are not included.";
+        const copied = await copyText(url);
+        this.status(copied ? `Link copied (${url.length} characters).`
+                           : `The clipboard was not available; the link is shown instead.`);
+        if (show || !copied)
+            await dlgAlert("Share the Link", (copied ? "" : "The link could not be copied automatically.\n\n") + url + note);
+        else if (note)
+            await dlgAlert("Share the Link", "The link has been copied." + note);
+    },
+
+    async show_puzzle_code() {
+        const U = _urls();
+        if (!U || typeof U.puzzleCode !== "function") {
+            await dlgAlert("Puzzle Code", "The link layer is not available in this copy.");
+            return;
+        }
+        const code = U.puzzleCode(this.puzzle);
+        await dlgAlert(
+            "Puzzle Code",
+            `The puzzle code of this board is\n\n        ${code}\n\n` +
+            "It appears in the default file name, so a file can always be " +
+            "traced back to its link — the long URL never has to be a file " +
+            "name.\n\nThe link itself:\n" + U.puzzleUrl(this.puzzle));
     },
 
     // ---------------- Import graphs ----------------
@@ -1262,7 +1818,7 @@ Object.assign(AkariDesignerApp.prototype, {
         try {
             [p, st] = await import_puzzle_image(file);
         } catch (e) {
-            await dlgAlert("Failed to import!", String(e.message || e));
+            await dlgAlert("Failed to import!", String((e && e.message) || e));
             return;
         }
         let msg = `Graph identified: ${st.rows} × ${st.cols} board, ${st.clues} clues` +
@@ -1286,6 +1842,13 @@ Object.assign(AkariDesignerApp.prototype, {
         this._adopt_puzzle(p, null, "", file.name);
     },
 
+    async import_graph_blob(blob, name) {
+        /* Entry point used by the Akari Graph Bank. */
+        const file = new File([blob], name || "graph.png",
+                              { type: blob.type || "image/png" });
+        await this._import_image_file(file);
+    },
+
     // ---------------- Default file name format ----------------
     _next_serial() {
         /* The next serial number in the Local Bank (scan all 6-digit prefixes). */
@@ -1299,7 +1862,7 @@ Object.assign(AkariDesignerApp.prototype, {
 
     _level_en(level) {
         for (const [prefix, en] of AkariDesignerApp.LEVEL_EN)
-            if (level.startsWith(prefix)) return en;
+            if (String(level).startsWith(prefix)) return en;
         return "Unknown";
     },
 
@@ -1314,58 +1877,112 @@ Object.assign(AkariDesignerApp.prototype, {
         for (let r = 0; r < p.rows; r++)
             for (let c = 0; c < p.cols; c++)
                 if (p.grid[r][c] === WALL) walls++;
-        const active = [...p.clue_active.entries()]
-            .filter(([k, v]) => v && p.grid[unRC(k)[0]][unRC(k)[1]] === WALL).length;
+        const active = _validClueCount(p);
         return active === walls ? `(Full_${walls})` : `(Sparse_${active}_${walls})`;
     },
 
+    _attribution_prefix() {
+        /* The part of the default file name that tells who exported the
+         * puzzle (quest item 1.(7)):
+         *     full → channel badge + user name   「AK-Acxis」「G-Alice」
+         *     name → only the user name          「Acxis」
+         *     none → nothing */
+        const mode = S.filename_attribution || "full";
+        if (mode === "none") return "";
+        const acc = this.account;
+        if (acc === null) return mode === "full" ? "Guest" : "";
+        if (mode === "name") return acc.name || "Guest";
+        const A = _accounts();
+        return (A && typeof A.attribution === "function")
+            ? A.attribution(acc, 12) : (acc.name || "Guest");
+    },
+
     async auto_filename() {
-        /* e.g. 「000005_Hard(Sparse_6_16)_【Ciallo】_20261121_181100」.
-         * Difficulty is evaluated on the spot (only when there are no more
-         * than 1888 Not Wall cells and at least 1 valid clue, or "▲" there). */
-        const serial = String(this._next_serial()).padStart(6, "0");
+        /* e.g. 「AK-Acxis_000005_Hard(Sparse_6_16)_wvb7jx_【Ciallo】_20261208_190000」.
+         * Difficulty is evaluated on the spot with a short budget, so a hard
+         * board cannot make saving slow; when it is not finished in time,
+         * 「▲」 is written instead. */
+        const parts = [];
+        const prefix = this._attribution_prefix();
+        if (prefix) parts.push(prefix);
+        parts.push(String(this._next_serial()).padStart(6, "0"));
+        const U = _urls();
         const p = this.puzzle;
-        const active = [...p.clue_active.values()].filter(v => v).length;
+        const active = _validClueCount(p);
         const w = p.white_count();
         let level = "▲";
-        if (active > 0 && w <= 1888) {
+        if (active > 0 && w <= 4000) {
             try {
-                const res = await runTask("difficulty", { puzzle: p.to_dict() });
-                if (res.result.ok) level = this._level_en(res.result.level);
+                const d = await runDifficulty(p, 2000);
+                if (d && d.ok) level = this._level_en(d.level);
             } catch (e) { /* keep ▲ */ }
         }
-        const sparse = this._completeness();
+        parts.push(`${level}${this._completeness()}`);
+        if (U && typeof U.puzzleCode === "function") {
+            try { parts.push(U.puzzleCode(p)); } catch (e) { /* no code */ }
+        }
         const name = document.getElementById("inpName").value.trim();
-        const namePart = name ? `【${name}】` : "【▲】";
-        const d = new Date();
-        const t = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}` +
-                  `_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
-        return `${serial}_${level}${sparse}_${namePart}_${t}`;
+        parts.push(name ? `【${name}】` : "【▲】");
+        if (S.filename_with_time) {
+            const d = new Date();
+            parts.push(`${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}` +
+                       `_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`);
+        }
+        return parts.join("_");
     },
 
     // ---------------- Akari Bank ----------------
     open_library() {
-        if (this.libraryWin) return;
+        /* Re-show the bank when it is already open — including when it is
+         * behind other windows (quest item 9.(1)). */
+        if (this.libraryWin) { this.libraryWin.bringToFront(); return; }
         this.libraryWin = new LibraryWindow(this);
     },
     _refresh_library() { if (this.libraryWin) this.libraryWin.refresh(); },
 
+    // ---------------- Akari Graph Bank (v1.3.0) ----------------
+    open_graph_bank() {
+        if (this.graphWin) { this.graphWin.bringToFront(); return; }
+        this.graphWin = new GraphBankWindow(this);
+    },
+    _refresh_graph_bank() { if (this.graphWin) this.graphWin.refresh(); },
+
     // ---------------- Output graphs ----------------
-    async export_image(with_lights) {
-        /* Default file name: same format as saving a puzzle file, plus
-         * 「(No Lights)」/「(With Lights)」 at the end. PNG output (BMP is
-         * available through the console; most users pick PNG). */
+    async export_image(with_lights, bank = true) {
+        /* Output the graph. With `bank=true` (the default) the file goes into
+         * the 「Akari Graph Bank」 (IndexedDB in the browser), exactly as
+         * 「⚡ Save into Akari Bank」 does for .akari files (quest item 9.(3));
+         * the download variant is still offered. */
         let name = await this.auto_filename();
         name += with_lights ? "(With Lights)" : "(No Lights)";
         const blob = await export_puzzle_image(this.puzzle, { cell: 40, show_lights: with_lights, format: "png" });
-        downloadBlob(blob, name + ".png");
-        this.status(`Graph output: ${name}.png (Check the Downloads folder)\nUse 「Import Akari Graph...」 to import graphs.`);
+        if (bank) {
+            try {
+                const rec = await GraphBankStore.add(blob, name + ".png");
+                this.status(`Graph output into 「Akari Graph Bank」: ${rec.name}` +
+                            "\nUse 「🖼 Akari Graph Bank」 to see it, or " +
+                            "「Import Akari Graph…」 to read it back." +
+                            (GraphBankStore.memoryOnly
+                                ? "\n(IndexedDB is unavailable here: the picture is kept for this session only — use Download to keep it.)"
+                                : ""));
+                this._refresh_graph_bank();
+            } catch (e) {
+                await dlgAlert("Failed to output!", String((e && e.message) || e));
+            }
+        } else {
+            downloadBlob(blob, name + ".png");
+            this.status(`Graph output: ${name}.png (Check the Downloads folder)` +
+                        "\nUse 「Import Akari Graph...」 to import graphs.");
+        }
     },
 
     // ---------------- Settings dialog ----------------
-    open_settings() {
-        if (this.settingsDlg) return;
-        this.settingsDlg = new SettingsDialog(this);
+    open_settings(tab = null) {
+        if (this.settingsDlg) {
+            this.settingsDlg.bringToFront(tab);
+            return;
+        }
+        this.settingsDlg = new SettingsDialog(this, tab);
     },
 
     applyThemeAll() {
@@ -1380,6 +1997,128 @@ Object.assign(AkariDesignerApp.prototype, {
             w.board.redraw({ solve_feedback: true, marks: w.marks, alarms: w._alarms });
     },
 
+    // ---------------- Account (v1.3.0) ----------------
+    async _initAccounts() {
+        const A = _accounts();
+        if (!A || typeof A.loadVault !== "function") {
+            this._refresh_account_widgets();
+            return;
+        }
+        try {
+            this.vault = await A.loadVault();
+            // Finish an external-channel sign-in that came back from the
+            // provider's page (?code=…&state=…), then reload the vault.
+            let pending = null;
+            try { pending = A.pendingLogin ? A.pendingLogin() : null; } catch (e) { pending = null; }
+            const hasCode = (typeof URLSearchParams !== "undefined")
+                ? !!new URLSearchParams(location.search || "").get("code") : false;
+            if (pending && hasCode && typeof A.completeExternalLogin === "function") {
+                try {
+                    await A.completeExternalLogin(this.vault);
+                    this.vault = await A.loadVault();
+                    this.status("Signed in as: " + A.describe(A.currentAccount(this.vault)));
+                } catch (e) {
+                    this.status("Sign in: " + String((e && e.message) || e));
+                }
+            } else if (pending && !hasCode && A.forgetPendingLogin) {
+                A.forgetPendingLogin();
+            }
+            this.account = A.currentAccount ? A.currentAccount(this.vault) : null;
+        } catch (e) {
+            this.vault = null;
+            this.account = null;
+        }
+        this._refresh_account_widgets();
+        if (this.settingsDlg) this.settingsDlg.refreshAccountTab();
+        if (this.profileWin) this.profileWin.reload();
+    },
+
+    _refresh_account_widgets() {
+        /* Keep the little avatar chip in step with the vault. */
+        const A = _accounts();
+        const cv = document.getElementById("avatarBadge");
+        if (cv) drawAvatarBadge(cv, this.account, 30);
+        const acc = this.account;
+        const label = document.getElementById("accountName");
+        if (label) {
+            let name = acc ? (acc.name || "Account") : "Guest";
+            if (name.length > 14) name = name.slice(0, 13) + "…";
+            label.textContent = name;
+        }
+        const btn = document.getElementById("btnAccount");
+        if (btn)
+            btn.title = (A && typeof A.describe === "function")
+                ? A.describe(acc) : (acc ? (acc.name || "Account") : "Guest");
+    },
+
+    async _account_changed(acc) {
+        /* Called by the account windows after every switch or edit. */
+        const A = _accounts();
+        if (A && typeof A.loadVault === "function") {
+            try {
+                this.vault = await A.loadVault();
+                this.account = A.currentAccount ? A.currentAccount(this.vault) : null;
+            } catch (e) { /* keep the previous one */ }
+        }
+        this._refresh_account_widgets();
+        if (this.settingsDlg) this.settingsDlg.refreshAccountTab();
+        if (this.loginWin) this.loginWin.refreshAccounts();
+        if (this.profileWin) this.profileWin.reload();
+        const describe = (A && typeof A.describe === "function")
+            ? A.describe(this.account)
+            : (this.account ? this.account.name : "Guest (not signed in)");
+        this.status(`Signed in as: ${describe}`);
+    },
+
+    open_account() {
+        /* Clicking the account chip offers the two windows that matter:
+         * the profile of the current user, or the sign-in window.
+         * (The menu items themselves are built by _account_menu_items.) */
+        document.getElementById("btnAccount").click();
+    },
+
+    _account_menu_items() {
+        const A = _accounts();
+        const acc = this.account;
+        const describe = (A && typeof A.describe === "function")
+            ? A.describe(acc) : (acc ? (acc.name || "Account") : "Guest (not signed in)");
+        const items = [
+            { label: `👤 ${describe}`, fn: () => {}, disabled: true },
+            { sep: true },
+            { label: "Profile…", fn: () => this.open_profile() },
+            { label: "Switch account…", fn: () => this.open_login() },
+        ];
+        if (acc === null) items.push({ label: "Sign in…", fn: () => this.open_login() });
+        else items.push({ label: "Sign out", fn: () => this.sign_out() });
+        items.push({ sep: true },
+                   { label: "Account window in the Settings…", fn: () => this.open_settings("account") });
+        return items;
+    },
+
+    open_login() {
+        if (!_accounts()) { dlgAlert("Account", "The account layer is not available in this copy."); return; }
+        if (this.loginWin) { this.loginWin.bringToFront(); return; }
+        this.loginWin = new LoginWindow(this, (acc) => this._account_changed(acc));
+    },
+
+    open_profile() {
+        if (!_accounts()) { dlgAlert("Account", "The account layer is not available in this copy."); return; }
+        if (this.profileWin) { this.profileWin.bringToFront(); return; }
+        this.profileWin = new ProfileWindow(this, (acc) => this._account_changed(acc));
+    },
+
+    async sign_out() {
+        if (!_accounts()) return;
+        if (!await dlgConfirm("Sign out", "Sign out and continue as a Guest?")) return;
+        try {
+            await _accounts().signOut(this.vault);
+        } catch (e) {
+            await dlgAlert("Sign out", String((e && e.message) || e));
+            return;
+        }
+        await this._account_changed(null);
+    },
+
     // ---------------- Test Mode ----------------
     enter_solve() {
         if (this.solveWin) return;
@@ -1388,6 +2127,7 @@ Object.assign(AkariDesignerApp.prototype, {
             return;
         }
         this.solveWin = new SolveWindow(this, this.puzzle);
+        this._set_edit_lock(true);     // SolveWindow was still being constructed above
         this.status("Test Mode opened. Puzzle board protected.");
     },
     exit_solve() {

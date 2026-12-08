@@ -48,7 +48,7 @@ const FLASH_RED = "#FF8A80";      // Soft red for conflict flashing
 const FLASH_GOOD = "#C8E6C9";     // Light green for completion celebration
 const FLASH_GOLD = "#FFE082";     // Gold for completion celebration
 
-const APP_VERSION = "1.2.1_WEB";  // Web Edition, based on v1.2.1_EXE
+const APP_VERSION = "1.3.0_WEB";  // Web Edition, based on v1.3.0_EXE
 
 const SETTINGS_KEY = "akari_settings";
 
@@ -57,14 +57,30 @@ const S = {                       // Global settings (Shared by all canvases and
     hide_lit_marks: false,        // Hide 「×」 marks on lighted cells
     hide_inactive_clues: false,   // Hide clues not used as conditions (Instead of being fainter)
     red_unsatisfied: false,       // Mark unfulfilled clues in red in Test Mode
-    clue_countdown: true,         // Clues show the remaining number in Test Mode (v1.2.1: ON by default)
+    clue_countdown: true,         // Clues show the remaining number in Test Mode
     ext_library_dir: "",          // (Web) name of the External Bank folder handle
+    ext_graph_dir: "",            // (Web) name of the External Akari Graph Bank folder handle
     // Recounting strategy of clues under 「Lights First」:
     //   ask  = Ask first when manually set clues would be covered (Default)
     //   auto = Always silently recount; keep = Never recount
     clue_recalc: "ask",
     // Whether determination ① also counts fainter (hidden) clues as conditions
     judge_include_hidden: false,
+    // ---- v1.3.0 ----
+    // When adding beside the Reference Cell, include its own row/column
+    // (Default: off, so the Reference Cell moves with its row/column)
+    anchor_inclusive: false,
+    // Keep a 「×」 mark when a wall is put on that cell (Default: on, 「locked」)
+    lock_marks_under_wall: true,
+    // Write a save straight back into the opened file / bank entry
+    save_in_place: false,
+    // Prefix of the default file name: full / name / none
+    filename_attribution: "full",
+    // Whether the date and the time are part of the default file name
+    filename_with_time: true,
+    // 0 = pick a zoom automatically on the first load (mobile rule), otherwise
+    // the percentage the user last chose
+    zoom: 0,
     colors: JSON.parse(JSON.stringify(THEMES)),
 };
 
@@ -79,10 +95,15 @@ function load_settings() {
     if (!d) return;
     if (d.theme in THEMES) S.theme = d.theme;
     for (const k of ["hide_lit_marks", "hide_inactive_clues", "red_unsatisfied",
-                     "clue_countdown", "judge_include_hidden"])
+                     "clue_countdown", "judge_include_hidden", "anchor_inclusive",
+                     "lock_marks_under_wall", "save_in_place", "filename_with_time"])
         if (typeof d[k] === "boolean") S[k] = d[k];
     if (typeof d.ext_library_dir === "string") S.ext_library_dir = d.ext_library_dir;
+    if (typeof d.ext_graph_dir === "string") S.ext_graph_dir = d.ext_graph_dir;
     if (["ask", "auto", "keep"].includes(d.clue_recalc)) S.clue_recalc = d.clue_recalc;
+    if (["full", "name", "none"].includes(d.filename_attribution))
+        S.filename_attribution = d.filename_attribution;
+    if (typeof d.zoom === "number" && d.zoom >= 0 && d.zoom <= 400) S.zoom = d.zoom;
     for (const [theme, colors] of Object.entries(d.colors || {}))
         if (theme in THEMES)
             for (const [k, v] of Object.entries(colors))

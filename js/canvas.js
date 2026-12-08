@@ -36,18 +36,178 @@ class BoardView {
         this.wrap.appendChild(this.cv);
         this.ctx = this.cv.getContext("2d");
 
-        // ---------- Mouse events ----------
+        // ---------- Pointer events (mouse, pen and touch) ----------
+        // v1.3.0: pointer events replace the separate mouse/touch handlers so
+        // that holding the right button and dragging can paint a sweep of
+        // 「×」 marks (Test Mode) — with a finger, a long press starts that
+        // sweep when the handler asks for it (`mark_on_long_press`).
         this._pressCell = undefined;      // cell of the active left press (undefined = none)
-        this.cv.addEventListener("mousedown", (e) => {
-            if (e.button === 0) { this._pressCell = this._cellAt(e); this._relay("press", e); }
-            else if (e.button === 2) this._relay("right", e);
+        this._rightCell = undefined;      // cell of the active right press
+        this._pointers = new Map();       // pointerId -> {x, y, type}
+        this._pinch = null;               // {dist, zoom} while two fingers are down
+        this._longTimer = null;
+        this._longFired = false;
+        this._touchStart = null;
+        this.mark_on_long_press = false;  // set by the Test Mode window
+
+        const clearLong = () => {
+            if (this._longTimer !== null) { clearTimeout(this._longTimer); this._longTimer = null; }
+        };
+
+        this.cv.addEventListener("pointerdown", (e) => {
+            if (e.pointerType === "touch") {
+                this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: "touch" });
+                if (this._pointers.size === 2) {
+                    // Two fingers: pinch to zoom the board (the page itself
+                    // never scrolls, so this is the natural mobile gesture)
+                    clearLong();
+                    this._pressCell = undefined;
+                    this._touchStart = null;
+                    const pts = [...this._pointers.values()];
+                    this._pinch = {
+                        dist: Math.max(1, Math.hypot(pts[0].x - pts[1].x,
+                                                    pts[0].y - pts[1].y)),
+                        zoom: this.zoom,
+                        midX: (pts[0].x + pts[1].x) / 2,
+                        midY: (pts[0].y + pts[1].y) / 2,
+                        scrollLeft: this.wrap.scrollLeft,
+                        scrollTop: this.wrap.scrollTop,
+                    };
+                    e.preventDefault();
+                    return;
+                }
+                if (this._pointers.size !== 1) return;
+                e.preventDefault();
+                const cell = this._cellAt(e);
+                this._touchStart = { x: e.clientX, y: e.clientY, cell, armed: false,
+                                     ev: { clientX: e.clientX, clientY: e.clientY } };
+                this._longFired = false;
+                this._pressCell = cell;
+                // Every touch press waits a moment: a quick second finger then
+                // means 「pinch」 instead of accidentally painting a cell.
+                const delay = this.mark_on_long_press ? 420 : 120;
+                this._longTimer = setTimeout(() => {
+                    this._longTimer = null;
+                    if (!this._touchStart) return;
+                    if (this.mark_on_long_press) {
+                        // Long press = right click: start the 「×」 sweep
+                        this._longFired = true;
+                        this._pressCell = undefined;
+                        this._relay("right", this._touchStart.ev);
+                    } else {
+                        this._touchStart.armed = true;
+                        this._relay("press", this._touchStart.ev);
+                    }
+                }, delay);
+                return;
+            }
+            if (e.button === 0) {
+                this._pressCell = this._cellAt(e);
+                this._relay("press", e);
+            } else if (e.button === 2) {
+                this._rightCell = this._cellAt(e);
+                this._relay("right", e);
+            }
             e.preventDefault();
         });
-        this.cv.addEventListener("mousemove", (e) => {
-            if (e.buttons & 1) this._relay("drag", e);
+
+        this.cv.addEventListener("pointermove", (e) => {
+            if (e.pointerType === "touch") {
+                const rec = this._pointers.get(e.pointerId);
+                if (rec) { rec.x = e.clientX; rec.y = e.clientY; }
+                if (this._pinch && this._pointers.size === 2) {
+                    const pts = [...this._pointers.values()];
+                    const dist = Math.max(1, Math.hypot(pts[0].x - pts[1].x,
+                                                       pts[0].y - pts[1].y));
+                    const midX = (pts[0].x + pts[1].x) / 2;
+                    const midY = (pts[0].y + pts[1].y) / 2;
+                    // Two fingers: pinch to zoom, and move together to pan the
+                    // board (the page itself never scrolls, so this is the
+                    // natural mobile gesture for a magnified board).
+                    this.wrap.scrollLeft = this._pinch.scrollLeft - (midX - this._pinch.midX);
+                    this.wrap.scrollTop = this._pinch.scrollTop - (midY - this._pinch.midY);
+                    this.set_zoom(this._pinch.zoom * dist / this._pinch.dist);
+                    if (this.onzoom) this.onzoom(this.zoom);
+                    e.preventDefault();
+                    return;
+                }
+                if (!this._touchStart) return;
+                const moved = Math.hypot(e.clientX - this._touchStart.x,
+                                         e.clientY - this._touchStart.y);
+                if (this._longFired) {           // the 「×」 sweep keeps going
+                    this._relay("right_drag", e);
+                    e.preventDefault();
+                    return;
+                }
+                if (this.mark_on_long_press) {
+                    if (moved > 8) {
+                        // A drag instead of a long press: that is a left drag
+                        clearLong();
+                        this._touchStart = null;
+                        this._pressCell = undefined;
+                        this._relay("press", e);
+                        this._relay("drag", e);
+                    }
+                    return;
+                }
+                if (moved > 2) {
+                    if (!this._touchStart.armed) {
+                        clearLong();
+                        this._touchStart.armed = true;
+                        this._relay("press", this._touchStart.ev);
+                    }
+                    this._relay("drag", e);
+                }
+                e.preventDefault();
+                return;
+            }
+            if ((e.buttons & 2) && this._rightCell !== undefined) {
+                this._relay("right_drag", e);
+            } else if ((e.buttons & 1) && this._pressCell !== undefined) {
+                this._relay("drag", e);
+            }
         });
-        window.addEventListener("mouseup", (e) => {
-            if (this._pressCell !== undefined) { this._relay("release", e); this._pressCell = undefined; }
+
+        const finishPointer = (e, cancelled = false) => {
+            if (e.pointerType === "touch") {
+                this._pointers.delete(e.pointerId);
+                if (this._pinch) {
+                    if (this._pointers.size < 2) this._pinch = null;
+                    return;
+                }
+                clearLong();
+                if (!cancelled) {
+                    if (this._longFired) {
+                        this._relay("right_release", e);
+                    } else if (this._touchStart) {
+                        if (!this._touchStart.armed) this._relay("press", this._touchStart.ev);
+                        this._relay("release", e);
+                    }
+                }
+                this._longFired = false;
+                this._touchStart = null;
+                this._pressCell = undefined;
+                return;
+            }
+            if (e.button === 2 || (this._rightCell !== undefined && !(e.buttons & 2))) {
+                this._rightCell = undefined;
+                this._relay("right_release", e);
+            }
+            if (this._pressCell !== undefined) {
+                this._relay("release", e);
+                this._pressCell = undefined;
+            }
+        };
+        this.cv.addEventListener("pointerup", (e) => finishPointer(e));
+        this.cv.addEventListener("pointercancel", (e) => finishPointer(e, true));
+        this.cv.addEventListener("pointerleave", (e) => {
+            // Touch already goes through pointercancel/pointerup; this only
+            // ends a mouse press that left the canvas, like the old window-level
+            // mouseup did.
+            if (e.pointerType !== "touch") finishPointer(e);
+        });
+        window.addEventListener("pointerup", (e) => {
+            if (e.pointerType !== "touch") finishPointer(e);
         });
         this.cv.addEventListener("contextmenu", (e) => e.preventDefault());
         // Ctrl+wheel = zoom (25% per step), like the desktop version
@@ -58,32 +218,6 @@ class BoardView {
                 if (this.onzoom) this.onzoom(this.zoom);
             }
         }, { passive: false });
-
-        // ---------- Touch events: tap = left-click, long-press = right-click ----------
-        let touchTimer = null, touchMoved = false, lastTouch = null;
-        this.cv.addEventListener("touchstart", (e) => {
-            if (e.touches.length !== 1) return;
-            e.preventDefault();
-            touchMoved = false;
-            lastTouch = e.touches[0];
-            this._pressCell = this._cellAt(lastTouch);
-            touchTimer = setTimeout(() => {
-                if (!touchMoved) { this._relay("right", lastTouch); this._pressCell = undefined; }
-            }, 550);
-            this._relay("press", lastTouch);
-        }, { passive: false });
-        this.cv.addEventListener("touchmove", (e) => {
-            if (e.touches.length !== 1) return;
-            e.preventDefault();
-            touchMoved = true;
-            clearTimeout(touchTimer);
-            lastTouch = e.touches[0];
-            this._relay("drag", lastTouch);
-        }, { passive: false });
-        this.cv.addEventListener("touchend", (e) => {
-            clearTimeout(touchTimer);
-            if (this._pressCell !== undefined) { this._relay("release", lastTouch || e); this._pressCell = undefined; }
-        });
     }
 
     // ---------- Zoom ----------
@@ -91,6 +225,18 @@ class BoardView {
         this.zoom = Math.max(BoardView.ZOOM_MIN, Math.min(BoardView.ZOOM_MAX, Math.round(pct)));
         if (this.puzzle !== null) this._rebuild();
         if (this.onzoom) this.onzoom(this.zoom);
+    }
+
+    static zoom_for_fit(base_cs, rows, cols, width, height) {
+        /* The largest zoom (in %) at which a rows × cols board fits completely
+         * inside width × height pixels. Used on the first load, so that a
+         * 10 × 10 board plus the status bar is visible on a phone (quest,
+         * mobile section), without forcing a desktop down from 100 %. */
+        const bw = Math.max(1, cols * base_cs), bh = Math.max(1, rows * base_cs);
+        const zx = (Math.max(40, width) - 4) / bw * 100;
+        const zy = (Math.max(40, height) - 4) / bh * 100;
+        return Math.max(BoardView.ZOOM_MIN,
+                        Math.min(BoardView.ZOOM_MAX, Math.floor(Math.min(zx, zy))));
     }
 
     // ---------- Building ----------

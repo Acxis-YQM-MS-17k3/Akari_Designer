@@ -262,7 +262,7 @@ function _match_score(a, b) {
     return same / (a.length * a[0].length);
 }
 
-async function import_puzzle_image(file, max_dim = 60) {
+async function import_puzzle_image(file, max_dim = (typeof MAX_DIM === "number" ? MAX_DIM : 100)) {
     /* Restore a puzzle from a graph (PNG or BMP).
      * Return [Puzzle, recognition statistics]. */
     const { w, h, rgb } = await read_image(file);
