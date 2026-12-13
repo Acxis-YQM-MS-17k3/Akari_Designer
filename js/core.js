@@ -17,7 +17,7 @@
  *   · T4 「Shallow」 is now quantitatively defined (depth-1 propagation), and
  *     T5 counts the Necessary Assumption Branches instead of the old guess
  *     depth, with the weight re-tuned from 300 to 120.
- *   · 「Dig for Hard!」 accepts up to 36 valid clues, runs under a user-chosen
+ *   · 「Dig for Hard!」 accepts up to 48 valid clues, runs under a user-chosen
  *     time limit and uses a generalized greedy algorithm (the best several
  *     candidates per round, and the best several outputs in the end).
  */
@@ -113,7 +113,7 @@ class Puzzle {
     static from_dict(d) {
         /* Raise Error when the format mismatches. */
         if (!d || typeof d !== "object" || d.format !== FILE_FORMAT)
-            throw new Error("This is not a puzzle file of this software (format mark mismatched).");
+            throw new Error("This is not a puzzle file of this software (Format mark mismatched).");
         try {
             const R = parseInt(d.rows), C = parseInt(d.cols);
             if (!(R >= 1 && R <= MAX_DIM && C >= 1 && C <= MAX_DIM)) throw new Error("size out of range");
@@ -934,7 +934,8 @@ function digForHardest(puzzle, opts) {
      * opts:
      *   mode        "greedy" (Recommended) or "exhaustive" (needs k ≤ enumLimit)
      *   enumLimit   Upper limit of valid clues for the exhaustive mode
-     *               (v1.3.0: raised from 28 to 36; O(2^k), use a time limit)
+     *               (v1.3.1: raised from 28 to 36 and now to 48; O(2^k), use a time limit)
+ *               When omitted, the ceiling is 48.
      *   logicOnly   Also require 「solvable by pure logic, no assumption」
      *   beam        How many of the best candidates each round keeps (1..5)
      *   outputs     How many different digging methods are reported (1..5)
@@ -946,9 +947,9 @@ function digForHardest(puzzle, opts) {
     opts = opts || {};
     const mode = opts.mode || "greedy";
     let enum_limit = (opts.enumLimit !== undefined) ? opts.enumLimit
-                   : (opts.enum_limit !== undefined) ? opts.enum_limit : 36;
+                   : (opts.enum_limit !== undefined) ? opts.enum_limit : 48;
     enum_limit = parseInt(enum_limit, 10);
-    if (!isFinite(enum_limit) || enum_limit < 1) enum_limit = 36;
+    if (!isFinite(enum_limit) || enum_limit < 1) enum_limit = 48;
     const logic_only = opts.logicOnly !== undefined ? !!opts.logicOnly : !!opts.logic_only;
     const beam = Math.max(1, Math.min(5, parseInt(opts.beam || 1, 10) || 1));
     const outputs = Math.max(1, Math.min(5, parseInt(opts.outputs || 1, 10) || 1));

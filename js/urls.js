@@ -274,7 +274,7 @@
         }
         if (!(rows >= 1 && rows <= MAX_DIM && cols >= 1 && cols <= MAX_DIM)) {
             throw new UrlError("The board of this link is " + rows + " × " + cols +
-                ", which is outside the size this software supports (up to " +
+                ", which is outside the size this software supports (Up to " +
                 MAX_DIM + " × " + MAX_DIM + ").");
         }
         const puzzle = decodeBody(body, rows, cols);

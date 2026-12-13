@@ -1,35 +1,57 @@
-/* channel_providers.js —— Akari Designer Series · External channel application ids
- * ====================================================================
- * The external channels (Google / Discord / X / QQ / WeChat) sign in with the
- * standard OAuth 2.0 + PKCE flow. That flow needs an application id (and, for
- * some providers, a client secret) registered at the provider itself, and no
- * software can invent one — so they live here, in this one small file.
+/* channel_providers.js -- Akari Designer Series - external channel ids
+ * =====================================================================
+ * The outside channels (Google / Discord / X / QQ / WeChat) sign in with the
+ * standard OAuth 2.0 authorisation-code flow plus PKCE. A browser cannot keep
+ * a client secret, so only the (public) CLIENT ID lives in this file, and the
+ * token exchange is done with the PKCE verifier instead of a secret.
  *
- * Fill in the ids of the copy you deploy and every channel starts working
- * immediately; while a channel has an empty `client_id`, the programme says so
- * honestly (the 「Sign in with …」 button explains that the application id has
- * not been registered yet) instead of pretending to log in.
+ * The redirect address is the page itself: the code sends
+ *     location.origin + location.pathname
+ * which for a GitHub Pages deployment is one of
+ *     https://acxis-yqm-ms-17k3.github.io/Akari_Designer/
+ *     https://acxis-yqm-ms-17k3.github.io/Akari_Designer/index.html
+ * Register the address you actually use (both, if you use both) at the
+ * provider; the comparison is character by character.
  *
- * Nothing else has to be changed: js/accounts.js reads this object. The
- * redirect URI to register at each provider is the address of the page that
- * loads this file (that is, the page the user is on), e.g.
- *     https://example.github.io/akari/index.html
- * because the provider sends the browser back to exactly that page.
- *
- * Leave a line empty when the channel is not offered in this copy.
+ * While a channel has an empty client_id the programme says so honestly (the
+ * "Continue with ..." button stays disabled and explains why) instead of
+ * pretending to sign in.
  */
 window.AKARI_PROVIDERS = {
-    // Google: https://console.cloud.google.com/apis/credentials → OAuth client ID (Web application)
+    /* Google -- READY ONLY WITH A 「WEB APPLICATION」 CLIENT.
+     * The desktop edition uses a 「Desktop app」 client, and Google refuses to
+     * send a browser back to a page for that type (it only allows
+     * http://127.0.0.1). Create one more client of type 「Web application」:
+     *   https://console.cloud.google.com/apis/credentials
+     *   -> Create credentials -> OAuth client ID -> Web application
+     *   -> Authorised JavaScript origins:  https://<your site>
+     *   -> Authorised redirect URIs:       https://<your site>/<page>
+     * then paste its Client ID below (no secret is needed here).
+     */
     google: { client_id: "" },
-    // Discord: https://discord.com/developers/applications → OAuth2 → Client ID
-    discord: { client_id: "" },
-    // X (Twitter): https://developer.x.com/en/portal/dashboard → OAuth 2.0 Client ID (Public client)
+
+    /* Discord -- READY. This is the same application as the desktop edition.
+     * One step is still needed on Discord's side (OAuth2 -> Redirects):
+     *   https://acxis-yqm-ms-17k3.github.io/Akari_Designer/
+     *   https://acxis-yqm-ms-17k3.github.io/Akari_Designer/index.html
+     * (plus http://127.0.0.1:8117/callback, which the desktop edition uses).
+     * The application's public key is not involved in this flow.
+     */
+    discord: { client_id: "1580136709041946688" },
+
+    /* X (Twitter) -- nothing registered yet:
+     * https://developer.x.com/en/portal/dashboard -> OAuth 2.0 Client ID
+     */
     x: { client_id: "" },
-    // QQ: https://connect.qq.com/ → 应用管理 → APP ID
+
+    /* QQ -- nothing registered yet: https://connect.qq.com/ -> APP ID */
     qq: { client_id: "" },
-    // WeChat: https://open.weixin.qq.com/ → 网站应用 → AppID
+
+    /* WeChat -- nothing registered yet:
+     * https://open.weixin.qq.com/ -> the Website application page -> AppID
+     */
     wechat: { client_id: "" },
-    // E-mail: no OAuth application is used; keep this line empty (it is listed
-    // in the reference as an offered channel, but it has no login endpoint).
+
+    /* E-mail uses no OAuth application; keep this line empty. */
     email: { client_id: "" },
 };

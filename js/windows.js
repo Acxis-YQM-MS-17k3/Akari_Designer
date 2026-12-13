@@ -12,6 +12,49 @@
 // Modal Dialog System (replacing tkinter messagebox / simpledialog)
 // ============================================================
 
+function dlgFinalize(box) {
+    /* Re-shape a dialog into the v1.3.1 layout:
+     *     <div class="dlg-box">
+     *         <div class="dlg-title">…</div>
+     *         <div class="dlg-body">… (scrolls) …</div>
+     *         <div class="dlg-foot">… (never scrolls) …</div>
+     *     </div>
+     * Everything that is neither the title nor the button bar(s) is moved into
+     * .dlg-body, so long text and the two banks scroll while Close / Apply /
+     * Cancel stay reachable at the bottom — on a phone too. Idempotent. */
+    if (!box) return null;
+    const detach = (node) => {
+        try {
+            const p = node.parentNode || node.parent;
+            if (p && p.removeChild) p.removeChild(node);
+        } catch (e) { /* ignore */ }
+    };
+    let body = null, foot = null;
+    for (const ch of [...box.children]) {
+        if (!ch.classList) continue;
+        if (!body && ch.classList.contains("dlg-body")) body = ch;
+        if (!foot && ch.classList.contains("dlg-foot")) foot = ch;
+    }
+    if (!body) body = document.createElement("div"), body.className = "dlg-body";
+    if (!foot) foot = document.createElement("div"), foot.className = "dlg-foot";
+    const movable = [];
+    for (const ch of [...box.children]) {
+        if (ch === body || ch === foot) continue;
+        if (ch.classList && ch.classList.contains("dlg-title")) continue;
+        if (ch.classList && ch.classList.contains("dlg-btns")) {
+            if (ch.parentNode !== foot) { detach(ch); foot.appendChild(ch); }
+            continue;
+        }
+        movable.push(ch);
+    }
+    for (const ch of movable) { detach(ch); body.appendChild(ch); }
+    detach(body);
+    detach(foot);
+    box.appendChild(body);
+    box.appendChild(foot);
+    return body;
+}
+
 function _dlg_base(title, msg, buttons, { input = null, inputValue = "", wide = false } = {}) {
     return new Promise((resolve) => {
         const ov = document.createElement("div");
@@ -60,6 +103,7 @@ function _dlg_base(title, msg, buttons, { input = null, inputValue = "", wide = 
             if (!firstBtn) firstBtn = b;
         }
         box.appendChild(bar);
+        dlgFinalize(box);
         ov.appendChild(box);
         ov.addEventListener("mousedown", (e) => { if (e.target === ov && !input) close(null); });
         document.body.appendChild(ov);
@@ -122,6 +166,7 @@ function dlgTextPrompt(title, msg, initial = "") {
         bar.appendChild(cancel);
         bar.appendChild(ok);
         box.appendChild(bar);
+        dlgFinalize(box);
         ov.appendChild(box);
         document.body.appendChild(ov);
         ov.style.zIndex = overlayZ();
@@ -188,6 +233,7 @@ function dlgLinkPrompt() {
         bar.appendChild(cancel);
         bar.appendChild(open);
         box.appendChild(bar);
+        dlgFinalize(box);
         ov.appendChild(box);
         document.body.appendChild(ov);
         ov.style.zIndex = overlayZ();
@@ -523,6 +569,7 @@ function showSolutionWindow(puzzle, lights, title) {
     btnClose.addEventListener("click", () => ov.remove());
     btnBar.appendChild(btnClose);
     box.appendChild(btnBar);
+    dlgFinalize(box);
     ov.appendChild(box);
     ov.addEventListener("mousedown", (e) => { if (e.target === ov) ov.remove(); });
     document.body.appendChild(ov);
@@ -587,7 +634,7 @@ function showSolutionWindow(puzzle, lights, title) {
 class SolveWindow {
     /* Test Mode: get a copy with only walls and valid clues, without lights;
      * the user solves it in place; left-click to put/remove lights,
-     * right-click (long-press on touch) to mark 「×」.
+     * right-click (Long-press on touch) to mark 「×」.
      * Holding the right button and dragging paints a whole sweep of 「×」
      * marks (v1.3.0, quest item 8); the left button still toggles lights.
      *
@@ -651,7 +698,7 @@ class SolveWindow {
         const hint = document.createElement("span");
         hint.className = "tb-hint";
         hint.textContent = "Left-click: Put / Remove a light　" +
-                           "Right-click (long-press on touch): Mark 「×」 and drag for a sweep";
+                           "Right-click (Long-press on touch): Mark 「×」 and drag for a sweep";
         tbar.appendChild(hint);
 
         const body = document.createElement("div");
@@ -952,8 +999,10 @@ class DigDialog {
     /* 「③ Dig for Hard!」 dialog.
      * Starting from the current valid clues, search for the deletion with the
      * highest difficulty among those that 「keep the UNIQUE SOLUTION」.
-     * The computation runs in a Web Worker; the main window is locked while
-     * the dialog is open. */
+     * The computation runs in a Web Worker on a SNAPSHOT of the board taken
+     * when 「Start」 is pressed: the design board is NOT locked, so the
+     * Reference Cell, the coordinates, panning and zooming keep working while
+     * the digging runs in the background. */
     constructor(app) {
         this.app = app;
         this._holder = {};
@@ -963,7 +1012,10 @@ class DigDialog {
         this._cancelled = false;
 
         const ov = document.createElement("div");
-        ov.className = "dlg-overlay";
+        // Non-modal on purpose (v1.3.1): the backdrop does not swallow the
+        // clicks, so the design board keeps its Reference Cell, coordinates,
+        // panning and zoom while the digging runs on a snapshot.
+        ov.className = "dlg-overlay dlg-floating";
         this.overlay = ov;
         const box = document.createElement("div");
         box.className = "dlg-box dlg-wide dlg-dig";
@@ -1018,7 +1070,7 @@ class DigDialog {
         row.appendChild(document.createTextNode("Complete Enumeration: Enumerate all the uniqueness-keeping deletions (With monotonicity pruning), guaranteeing the global optimum; only for no more than "));
         this.enumLimit = document.createElement("input");
         this.enumLimit.type = "number";
-        this.enumLimit.min = 4; this.enumLimit.max = 36; this.enumLimit.value = 18;
+        this.enumLimit.min = 4; this.enumLimit.max = 48; this.enumLimit.value = 24;
         this.enumLimit.className = "dig-enum-limit";
         row.appendChild(this.enumLimit);
         row.appendChild(document.createTextNode(" valid clues  (O(2^k) — the enumeration grows fast, keep a time limit on)"));
@@ -1134,9 +1186,14 @@ class DigDialog {
         box.appendChild(this.report);
 
         // ---------- Buttons ----------
+        // The buttons (and the method chooser) live in a footer that never
+        // scrolls away, while the long description and the report scroll above.
+        const foot = document.createElement("div");
+        foot.className = "dlg-foot";
+        box.appendChild(foot);
         const f3 = document.createElement("div");
         f3.className = "dlg-btns dig-btns";
-        box.appendChild(f3);
+        foot.appendChild(f3);
         const mkBtn = (text, fn, cls = "") => {
             const b = document.createElement("button");
             b.className = "dlg-btn " + cls;
@@ -1155,9 +1212,12 @@ class DigDialog {
         // The list of digging methods (v1.3.0): one or several results
         this.f4 = document.createElement("div");
         this.f4.className = "dig-methods";
-        box.appendChild(this.f4);
+        foot.appendChild(this.f4);
+        dlgFinalize(box);
 
-        // Lock the main window during the dialog to prevent mistaken editing
+        // The board itself stays usable (v1.3.1): digOpen only tells the rest
+        // of the interface that a digging dialog is on screen. It does NOT
+        // lock the design board — the computation works on a snapshot.
         app.digOpen = true;
         app._refresh_lock_ui();
     }
@@ -1186,8 +1246,8 @@ class DigDialog {
 
     async _start() {
         let limit = parseInt(this.enumLimit.value);
-        if (isNaN(limit)) limit = 18;
-        limit = Math.max(4, Math.min(36, limit));
+        if (isNaN(limit)) limit = 24;
+        limit = Math.max(4, Math.min(48, limit));
         let beam = parseInt(this.beam.value);
         if (isNaN(beam)) beam = 1;
         beam = Math.max(1, Math.min(5, beam));
@@ -1205,7 +1265,11 @@ class DigDialog {
         if (seconds === null)
             seconds = (document.querySelector('input[name="dig-mode"]:checked').value === "greedy") ? 60 : 300;
 
-        const p = this.app.puzzle;
+        // Take a SNAPSHOT of the board now: the design board stays editable
+        // (Reference Cell, panning, zoom) while the digging runs, and the
+        // result always refers to the board as it was at 「Start」.
+        const p = Puzzle.from_dict(this.app.puzzle.to_dict());
+        this.snapshot = p;
         const keep = this._keptCells();
         const k = [...p.clue_active.values()].filter(v => v).length;
         this._result = null;
@@ -1552,6 +1616,7 @@ class LibraryWindow {
         };
         mk("Continue Designing (Open in the Design window)", () => this._continue());
         mk("Test the Puzzle (Open in the Test window)", () => this._test());
+        mk("EXAMPLES Bank", () => this.app.open_examples_bank());
         mk("Output Puzzle Graph", () => this._export());
         mk("Rename...", () => this._rename());
         mk("Delete...", () => this._delete());
@@ -1565,6 +1630,7 @@ class LibraryWindow {
         ov.addEventListener("mousedown", (e) => { if (e.target === ov) this._close(); });
 
         this._updateExtLabel();
+        dlgFinalize(box);
         this._loadExamples();
         this.refresh();
     }
@@ -1610,10 +1676,21 @@ class LibraryWindow {
     }
     // ---------------- List Maintenance ----------------
     async _loadExamples() {
+        /* The originally bundled examples, carried by examples/examples.js as a
+         * plain <script> table (window.AKARI_EXAMPLES_BUNDLED) so the list also
+         * works from a file:// page. examples/bundled.json is the fallback. */
+        let table = [];
         try {
-            const res = await fetch("examples/manifest.json");
-            this.examples = await res.json();
-        } catch (e) { this.examples = []; }
+            if (Array.isArray(window.AKARI_EXAMPLES_BUNDLED))
+                table = window.AKARI_EXAMPLES_BUNDLED;
+        } catch (e) { table = []; }
+        if (!table.length) {
+            try {
+                const res = await fetch("examples/bundled.json");
+                if (res.ok) table = await res.json();
+            } catch (e) { table = []; }
+        }
+        this.examples = table.map(ex => ({ file: ex.file, title: ex.title || ex.file, text: ex.text }));
         this._exNames = this.examples.map(ex => ex.file);
         this.exList.setItems(this.examples.map(ex => ex.title || ex.file));
     }
@@ -1649,7 +1726,7 @@ class LibraryWindow {
         this.extLabel.textContent =
             (this.app.extDirHandle && this.app.extDirHandle.name)
             || (this.extFiles.size ? `${this.extFiles.size} file(s) picked for this session` : "")
-            || (S.ext_library_dir ? `${S.ext_library_dir} (choose the folder again to reconnect it)` : "")
+            || (S.ext_library_dir ? `${S.ext_library_dir} (Choose the folder again to reconnect it)` : "")
             || "(No folder chosen yet)";
     }
 
@@ -1661,7 +1738,9 @@ class LibraryWindow {
             return { src: "ext", name: this.extList.value };
         if (this.exList.value !== null) {
             const i = this.exList.selected;
-            return { src: "example", name: this._exNames[i], title: this.examples[i] };
+            const ex = this.examples[i];
+            return { src: "example", name: this._exNames[i],
+                     title: ex ? (ex.title || ex.file) : this._exNames[i], i };
         }
         return null;
     }
@@ -1673,7 +1752,9 @@ class LibraryWindow {
             return content;
         }
         if (sel.src === "example") {
-            const res = await fetch("examples/" + sel.name);
+            const ex = this.examples[sel.i];
+            if (ex && ex.text) return ex.text;
+            const res = await fetch("examples/" + sel.name.split("/").map(encodeURIComponent).join("/"));
             if (!res.ok) throw new Error("Cannot fetch the example file.");
             return await res.text();
         }
@@ -1770,7 +1851,7 @@ class LibraryWindow {
         const blob = await export_puzzle_image(p, { cell: 40, show_lights: withLights, format: "png" });
         const bank = await dlgConfirm("Output Puzzle Graph",
                                       "Save the graph into the 「Akari Graph Bank」?\n\n" +
-                                      "「Yes」 save it there (the default)\n" +
+                                      "「Yes」 save it there (The default)\n" +
                                       "「No」 download it instead");
         if (bank) {
             try {
@@ -1883,6 +1964,214 @@ class LibraryWindow {
     _close() {
         this.overlay.remove();
         this.app.libraryWin = null;
+    }
+}
+
+// ============================================================
+// EXAMPLES Bank (v1.3.1) —— the read-only reference puzzles
+// ============================================================
+
+function examplesBankTable() {
+    /* The EXAMPLES Bank puzzles, carried by examples/examples.js as a plain
+     * <script> table (window.AKARI_EXAMPLES_BANK) so the list also works from
+     * a file:// page, where fetching a local file is not allowed. */
+    try {
+        const t = window.AKARI_EXAMPLES_BANK;
+        if (Array.isArray(t)) return t;
+    } catch (e) { /* not loaded */ }
+    return [];
+}
+
+function exampleSizeText(n) {
+    const v = Number(n);
+    if (n === undefined || n === null || isNaN(v)) return "";
+    if (v < 1024) return `${v} B`;
+    return `${(v / 1024).toFixed(v < 10240 ? 1 : 0)} KB`;
+}
+
+class ExamplesBankWindow {
+    /* The dedicated sub-window of the EXAMPLES Bank: the example puzzles copied
+     * into examples/ from the square (.akari) or triangular (.akari3) bank.
+     * They are strictly READ-ONLY: opening one never writes back into the
+     * example file, and 「Save」 always makes a copy in the Local Akari Bank
+     * with the usual default name. */
+    constructor(app) {
+        this.app = app;
+        this.entries = [];
+        this.selected = -1;
+        this.rows = [];
+
+        const ov = document.createElement("div");
+        ov.className = "dlg-overlay";
+        this.overlay = ov;
+        const box = document.createElement("div");
+        box.className = "dlg-box dlg-examples";
+        ov.appendChild(box);
+        document.body.appendChild(ov);
+        ov.style.zIndex = overlayZ();
+
+        const h = document.createElement("div");
+        h.className = "dlg-title";
+        h.textContent = "EXAMPLES Bank";
+        box.appendChild(h);
+
+        const tip = document.createElement("div");
+        tip.className = "ex-tip";
+        tip.textContent = "These are read-only reference puzzles: opening or testing one never changes the example file, and saving always creates a copy in your Akari Bank.";
+        box.appendChild(tip);
+
+        this.listEl = document.createElement("div");
+        this.listEl.className = "ex-list";
+        this.listEl.tabIndex = 0;
+        this.listEl.setAttribute("role", "listbox");
+        box.appendChild(this.listEl);
+
+        this.statusEl = document.createElement("div");
+        this.statusEl.className = "ex-status";
+        box.appendChild(this.statusEl);
+
+        const btns = document.createElement("div");
+        btns.className = "dlg-btns ex-btns";
+        box.appendChild(btns);
+        const mk = (text, fn) => {
+            const b = document.createElement("button");
+            b.className = "dlg-btn";
+            b.textContent = text;
+            b.addEventListener("click", fn);
+            btns.appendChild(b);
+            return b;
+        };
+        mk("Open on the Design Board", () => this._open_design());
+        mk("Test the Puzzle", () => this._test());
+        mk("Refresh", () => this.refresh());
+        const bc = document.createElement("button");
+        bc.className = "dlg-btn";
+        bc.textContent = "Close";
+        bc.addEventListener("click", () => this._close());
+        btns.appendChild(bc);
+
+        ov.addEventListener("mousedown", (e) => { if (e.target === ov) this._close(); });
+        dlgFinalize(box);
+        this.refresh();
+    }
+
+    bringToFront() { bringOverlayToFront(this.overlay); }
+
+    async refresh() {
+        let table = examplesBankTable();
+        if (!table.length && typeof fetch === "function") {
+            try {
+                const res = await fetch("examples/manifest.json");
+                if (res && res.ok) table = await res.json();
+            } catch (e) { table = []; }
+        }
+        this.entries = table.slice();
+        this.selected = -1;
+        this.rows = [];
+        this.listEl.innerHTML = "";
+        const head = document.createElement("div");
+        head.className = "ex-row ex-head";
+        for (const [cls, text] of [["ex-name", "Name"], ["ex-size", "Size"], ["ex-level", "Level"]]) {
+            const s = document.createElement("span");
+            s.className = cls;
+            s.textContent = text;
+            head.appendChild(s);
+        }
+        this.listEl.appendChild(head);
+        if (!this.entries.length) {
+            const em = document.createElement("div");
+            em.className = "ex-empty";
+            em.textContent = "(No example could be read from examples/examples.js)";
+            this.listEl.appendChild(em);
+            this.statusEl.textContent = "";
+            return;
+        }
+        this.entries.forEach((e, i) => {
+            const row = document.createElement("div");
+            row.className = "ex-row";
+            row.dataset.i = String(i);
+            row.title = e.file || "";
+            const name = document.createElement("span");
+            name.className = "ex-name";
+            name.textContent = e.title || e.file || "?";
+            const size = document.createElement("span");
+            size.className = "ex-size";
+            size.textContent = exampleSizeText(e.size);
+            const level = document.createElement("span");
+            level.className = "ex-level";
+            level.textContent = e.level || "—";
+            row.appendChild(name);
+            row.appendChild(size);
+            row.appendChild(level);
+            row.addEventListener("click", () => { this.selected = i; this._paint(); });
+            row.addEventListener("dblclick", () => this._open_design());
+            this.listEl.appendChild(row);
+            this.rows.push(row);
+        });
+        this._paint();
+        this.statusEl.textContent =
+            `${this.entries.length} read-only example(s). ` +
+            "Double-click a row = Open on the Design Board.";
+    }
+
+    _paint() {
+        this.rows.forEach((row, i) => row.classList.toggle("selected", i === this.selected));
+        const cur = this.rows[this.selected];
+        if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });
+    }
+
+    currentEntry() {
+        return (this.selected >= 0 && this.selected < this.entries.length)
+            ? this.entries[this.selected] : null;
+    }
+
+    async _read(entry) {
+        if (entry.text) return entry.text;
+        const path = String(entry.file || "").split("/").map(encodeURIComponent).join("/");
+        const res = await fetch("examples/" + path);
+        if (!res || !res.ok) throw new Error("Cannot fetch the example file.");
+        return await res.text();
+    }
+
+    async _open_design() {
+        const entry = this.currentEntry();
+        if (!entry) { bell(); return; }
+        if (this.app._edit_locked("Open a puzzle from the EXAMPLES Bank")) return;
+        let text;
+        try {
+            text = await this._read(entry);
+        } catch (e) {
+            await dlgAlert("Failed to Open", String((e && e.message) || e));
+            return;
+        }
+        const ok = await this.app._load_content(text, entry.title || entry.file,
+            { ask_lights: true,
+              sourceRef: { kind: "example", name: entry.file, title: entry.title || entry.file } });
+        if (ok) {
+            this.statusEl.textContent =
+                `Opened 「${entry.title || entry.file}」 on the Design Board (Read-only).`;
+            if (this.overlay) bringOverlayToFront(this.overlay);
+        }
+    }
+
+    async _test() {
+        const entry = this.currentEntry();
+        if (!entry) { bell(); return; }
+        let p;
+        try {
+            p = Puzzle.load(await this._read(entry));
+        } catch (e) {
+            await dlgAlert("Failed to Open", String((e && e.message) || e));
+            return;
+        }
+        const win = new SolveWindow(this.app, p,
+            { independent: true, name: entry.title || entry.file });
+        this.app.solveWins.push(win);
+    }
+
+    _close() {
+        this.overlay.remove();
+        this.app.examplesWin = null;
     }
 }
 
@@ -2163,7 +2452,7 @@ class GraphBankWindow {
         if (!window.showDirectoryPicker) {
             const note = document.createElement("div");
             note.className = "lib-sub graph-warn";
-            note.textContent = "This browser cannot open a folder directly (the File System Access API is not available). " +
+            note.textContent = "This browser cannot open a folder directly (The File System Access API is not available). " +
                                "Use 「Import pictures…」 instead — those pictures live in this browser, in the Local Akari Graph Bank.";
             f2.appendChild(note);
         }
@@ -2199,6 +2488,7 @@ class GraphBankWindow {
         bc.textContent = "Close";
         bc.addEventListener("click", () => this._close());
         btns.appendChild(bc);
+        dlgFinalize(box);
 
         ov.addEventListener("mousedown", (e) => { if (e.target === ov) this._close(); });
 
@@ -2279,7 +2569,7 @@ class GraphBankWindow {
         const dir = this.app.extGraphDirHandle;
         if (!dir) {
             this.extLabel.textContent = S.ext_graph_dir
-                ? `${S.ext_graph_dir} (choose the folder again to reconnect it)`
+                ? `${S.ext_graph_dir} (Choose the folder again to reconnect it)`
                 : "(No folder chosen yet)";
             this.extList.setItems([]);
             return;
@@ -2377,7 +2667,7 @@ class GraphBankWindow {
         const old = dot > 0 ? sel.rec.name.slice(0, dot) : sel.rec.name;
         const ext = dot > 0 ? sel.rec.name.slice(dot) : "";
         let nw = await dlgPrompt("Rename the Picture",
-                                 "Input a new name (the extension is kept automatically):\n\nCurrent name:\n" + old,
+                                 "Input a new name (The extension is kept automatically):\n\nCurrent name:\n" + old,
                                  old);
         if (nw === null) return;
         nw = nw.trim();
@@ -2525,6 +2815,7 @@ class SettingsDialog {
         bc.addEventListener("click", () => this._close());
         foot.appendChild(bc);
         box.appendChild(foot);
+        dlgFinalize(box);
         ov.addEventListener("mousedown", (e) => { if (e.target === ov) this._close(); });
 
         this.selectTab(tab || "appearance");
@@ -2638,7 +2929,7 @@ class SettingsDialog {
         this._check(f, "anchor_inclusive",
                     "When adding beside the reference cell, include the reference cell's own row/column");
         this._help(f,
-            "Off (the default): the new rows/columns start strictly beside the reference cell, " +
+            "Off (The default): the new rows/columns start strictly beside the reference cell, " +
             "so the reference cell moves along with its row or column.\n" +
             "On: the operation starts at the reference cell's own row/column, and the reference " +
             "cell keeps its coordinate.\n" +
@@ -2647,7 +2938,7 @@ class SettingsDialog {
 
         const f2 = this._fieldset(panel, "The 「×」 mark, the design aid");
         this._check(f2, "lock_marks_under_wall",
-                    "Keep the 「×」 mark when a wall is put on that cell (the mark stays, “locked”)");
+                    "Keep the 「×」 mark when a wall is put on that cell (The mark stays, “locked”)");
         this._help(f2,
             "「×」 marks are a design aid, typically used to draft a puzzle from a known solving " +
             "line. Keeping the mark under a new wall preserves that draft, since the wall itself " +
@@ -2656,7 +2947,7 @@ class SettingsDialog {
         const f3 = this._fieldset(panel, "Cancelling the reference cell");
         this._help(f3,
             "Press 「Esc」, or pick 「Add/Del Rows/Cols ▾ → Clear the Reference Cell」. Neither " +
-            "clashes with editing: right-click keeps its meaning (switch the attribute, or mark 「×」).");
+            "clashes with editing: right-click keeps its meaning (Switch the attribute, or mark 「×」).");
     }
 
     // ---------------- Clues & Determination ----------------
@@ -2687,7 +2978,7 @@ class SettingsDialog {
     _buildFiles(panel) {
         const f1 = this._fieldset(panel, "Saving and overwriting");
         this._check(f1, "save_in_place",
-                    "Save straight back into the opened file (instead of always asking for a name)");
+                    "Save straight back into the opened file (Instead of always asking for a name)");
         this._help(f1,
             "When this is off, every save asks for a file name — the safe choice while trying " +
             "things out. When it is on, a board opened from a file is written back to it directly, " +
@@ -2751,7 +3042,7 @@ class SettingsDialog {
         const name = document.createElement("div");
         name.className = "account-info-name";
         name.textContent = (A && typeof A.describe === "function")
-            ? A.describe(acc) : (acc ? (acc.name || "Account") : "Guest (not signed in)");
+            ? A.describe(acc) : (acc ? (acc.name || "Account") : "Guest (Not signed in)");
         info.appendChild(name);
         const sub = document.createElement("div");
         sub.className = "dlg-help";
@@ -2905,6 +3196,7 @@ class LoginWindow {
         foot.appendChild(imp);
         foot.appendChild(close);
         box.appendChild(foot);
+        dlgFinalize(box);
         ov.addEventListener("mousedown", (e) => { if (e.target === ov) this._close(); });
 
         this._load();
@@ -2936,7 +3228,7 @@ class LoginWindow {
             b.dataset.ch = ch;
             const mark = (!isGuest && info.kind === "external" && A.providerReady
                           && A.providerReady(ch)) ? " ✔" : "";
-            b.textContent = isGuest ? "Guest (not signed in)" : info.label + mark;
+            b.textContent = isGuest ? "Guest (Not signed in)" : info.label + mark;
             b.addEventListener("click", () => {
                 this.channel = ch;
                 [...this.channelList.children].forEach(x =>
@@ -3129,6 +3421,7 @@ class LoginWindow {
             bar.appendChild(cancel);
             bar.appendChild(create);
             box.appendChild(bar);
+            dlgFinalize(box);
             ov.appendChild(box);
             document.body.appendChild(ov);
             ov.style.zIndex = overlayZ();
@@ -3200,7 +3493,7 @@ class LoginWindow {
         const A = window.AkariAccounts;
         const text = await dlgTextPrompt(
             "Import a profile code",
-            "Paste the profile code you copied on the other device (or in the Web version).\n" +
+            "Paste the profile code you copied on the other device (Or in the Web version).\n" +
             "It carries an outside-channel profile only; an Akari Account is signed in with its password instead.");
         if (!text) return;
         try {
@@ -3346,6 +3639,7 @@ class ProfileWindow {
         close.textContent = "Close";
         close.addEventListener("click", () => this._close());
         btns.appendChild(close);
+        dlgFinalize(box);
         ov.addEventListener("mousedown", (e) => { if (e.target === ov) this._close(); });
 
         this._load();
@@ -3567,7 +3861,7 @@ class ProfileWindow {
         await dlgAlert(
             "Profile code",
             (copied ? "The profile code has been copied.\n" : "The profile code is:\n\n" + token + "\n\n") +
-            "Paste it in the Web version (or on another device) with 「Import a profile code」.\n\n" +
+            "Paste it in the Web version (Or on another device) with 「Import a profile code」.\n\n" +
             "It carries the name, the avatar, the gender and the birthday of an outside-channel " +
             "profile only. An Akari Account is signed in with its password instead.");
     }

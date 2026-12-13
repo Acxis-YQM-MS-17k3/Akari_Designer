@@ -339,7 +339,7 @@
                "a pure-JavaScript PBKDF2-HMAC-SHA256 (120000 rounds, the same " +
                "algorithm and parameters) instead — it is slower and weaker against " +
                "an attacker who copies this browser's storage. Serve the page over " +
-               "HTTPS (or from localhost) to use the browser's own one.";
+               "HTTPS (Or from localhost) to use the browser's own one.";
     }
 
     async function pbkdf2(password, salt, rounds, dkLen) {
@@ -913,7 +913,7 @@
         const info = CHANNELS[pending.channel];
         if (typeof fetch !== "function")
             throw new AccountError("This browser cannot contact the channel " +
-                                   "(fetch is unavailable).");
+                                   "(Fetch is unavailable).");
         const body = new URLSearchParams({
             grant_type: "authorization_code",
             code: code,
@@ -926,9 +926,26 @@
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body: body,
         });
-        if (!resp || !resp.ok)
+        if (!resp || !resp.ok) {
+            // The provider's own words help far more than the HTTP code: a
+            // wrong client id, a redirect address that is not registered, or
+            // an application that is not allowed to skip the secret all say
+            // so in 「error_description」.
+            let detail = "";
+            try {
+                const bad = await resp.json();
+                detail = [bad && bad.error, bad && bad.error_description]
+                    .filter(Boolean).join(": ");
+            } catch (e) { /* not JSON */ }
             throw new AccountError("The channel refused the sign-in (HTTP " +
-                                   (resp ? resp.status : "?") + ").");
+                                   (resp ? resp.status : "?") + ")" +
+                                   (detail ? ":\n" + detail : ".") +
+                                   "\n\nCheck that the application id in " +
+                                   "「channel_providers.js」 belongs to this " +
+                                   "site, and that this exact page address is " +
+                                   "registered as a redirect address there: " +
+                                   String(pending.redirect_uri || ""));
+        }
         const token = await resp.json();
         const access = token && token.access_token;
         if (!access)
@@ -1014,7 +1031,7 @@
 
     function describe(acc) {
         /* One line for the status bar: who is using the software right now. */
-        if (acc === null || acc === undefined) return "Guest (not signed in)";
+        if (acc === null || acc === undefined) return "Guest (Not signed in)";
         const ch = channelLabel(channelOf(acc));
         if (acc.orphan) return `${acc.name} — unrecognized (local data damaged)`;
         return `${acc.name} [${ch}]`;

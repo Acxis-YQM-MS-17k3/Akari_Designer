@@ -1,18 +1,230 @@
 [
  {
-  "file": "example_easy_blgnb.akari",
-  "title": "EXAMPLE_000001+_Easy_【BLGNB】"
+  "file": "example_expert_catchdream.akari",
+  "title": "EXAMPLE_000000+_Expert_【捕梦织网+】",
+  "level": "Expert",
+  "size": 5748
  },
  {
-  "file": "example_medium_sparkle.akari",
-  "title": "EXAMPLE_000008_Medium_【波光粼粼】"
+  "file": "000000_Hard(Full)_【捕梦织网】_20261120_1752.akari",
+  "title": "EXAMPLE_000000_Hard_【捕梦织网】",
+  "level": "Hard",
+  "size": 7403
+ },
+ {
+  "file": "example_easy_blgnb.akari",
+  "title": "EXAMPLE_000001+_Easy_【BLGNB】",
+  "level": "Easy",
+  "size": 6946
+ },
+ {
+  "file": "000001_Easy(Full)_【BLGNB】_20261120_1714.akari",
+  "title": "EXAMPLE_000001_Easy_【BLGNB】",
+  "level": "Easy",
+  "size": 6930
+ },
+ {
+  "file": "000002_Easy(Sparse_1)_【】_20261120_1746.akari",
+  "title": "EXAMPLE_000002_Easy_【】",
+  "level": "Easy",
+  "size": 2749
+ },
+ {
+  "file": "000003+_Easy(Sparse_1)_【0721】_20261121_0019.akari",
+  "title": "EXAMPLE_000003+_Easy_【0721】",
+  "level": "Easy",
+  "size": 3829
+ },
+ {
+  "file": "000003_Easy(Full)_【0721】_20261121_0008.akari",
+  "title": "EXAMPLE_000003_Easy_【0721】",
+  "level": "Easy",
+  "size": 3928
+ },
+ {
+  "file": "000004_Easy(Sparse_1)_【太极】_20261121_1759.akari",
+  "title": "EXAMPLE_000004_Easy_【太极】",
+  "level": "Easy",
+  "size": 4832
  },
  {
   "file": "example_hard_ciallo.akari",
-  "title": "EXAMPLE_000005_Hard_【Ciallo】"
+  "title": "EXAMPLE_000005_Hard_【Ciallo】",
+  "level": "Hard",
+  "size": 5039
  },
  {
-  "file": "example_expert_catchdream.akari",
-  "title": "EXAMPLE_000000+_Expert_【捕梦织网+】"
+  "file": "000006_Hard(Sparse_1)_【】_20261121_1908.akari",
+  "title": "EXAMPLE_000006_Hard_【】",
+  "level": "Hard",
+  "size": 1653
+ },
+ {
+  "file": "000007+_Medium(Sparse_2)_【】_20261121_2217.akari",
+  "title": "EXAMPLE_000007+_Medium_【】",
+  "level": "Medium",
+  "size": 2740
+ },
+ {
+  "file": "000007_Medium(Sparse_1)_【】_20261121_2214.akari",
+  "title": "EXAMPLE_000007_Medium_【】",
+  "level": "Medium",
+  "size": 2739
+ },
+ {
+  "file": "example_medium_sparkle.akari",
+  "title": "EXAMPLE_000008_Medium_【波光粼粼】",
+  "level": "Medium",
+  "size": 2235
+ },
+ {
+  "file": "000009_Novice(Full)_【いいよ❕来いよ❕】_20261122_181024.akari",
+  "title": "EXAMPLE_000009_Novice_【いいよ❕来いよ❕】",
+  "level": "Novice",
+  "size": 1034
+ },
+ {
+  "file": "000010_Novice(Sparse_35)_【茴】_20261123_180458.akari",
+  "title": "EXAMPLE_000010_Novice_【茴】",
+  "level": "Novice",
+  "size": 3690
+ },
+ {
+  "file": "000011_Medium▲_【1314】_20261123_201801.akari",
+  "title": "EXAMPLE_000011_Medium_【1314】",
+  "level": "Medium",
+  "size": 4220
+ },
+ {
+  "file": "000012_Novice(Full)_【44】_20261123_202837.akari",
+  "title": "EXAMPLE_000012_Novice_【44】",
+  "level": "Novice",
+  "size": 470
+ },
+ {
+  "file": "000013_Hard(Sparse_9)_【晶】_20261123_210518.akari",
+  "title": "EXAMPLE_000013_Hard_【晶】",
+  "level": "Hard",
+  "size": 2334
+ },
+ {
+  "file": "000014++_Hard(Sparse_2)_【Riemann Hypothesis++】_20261124_000513.akari",
+  "title": "EXAMPLE_000014++_Hard_【Riemann Hypothesis++】",
+  "level": "Hard",
+  "size": 2488
+ },
+ {
+  "file": "000014+_Medium(Full)_【Riemann Hypothesis+】_20261124_000420.akari",
+  "title": "EXAMPLE_000014+_Medium_【Riemann Hypothesis+】",
+  "level": "Medium",
+  "size": 2486
+ },
+ {
+  "file": "000014_Easy▲_【Riemann Hypothesis】_20261123_235505.akari",
+  "title": "EXAMPLE_000014_Easy_【Riemann Hypothesis】",
+  "level": "Easy",
+  "size": 2874
+ },
+ {
+  "file": "000015_Medium(Full)_【八十】_20261124_230126.akari",
+  "title": "EXAMPLE_000015_Medium_【八十】",
+  "level": "Medium",
+  "size": 2138
+ },
+ {
+  "file": "000016_Medium▲_【Floor Tile [+]】_20261124_233518.akari",
+  "title": "EXAMPLE_000016_Medium_【Floor Tile [+]】",
+  "level": "Medium",
+  "size": 1840
+ },
+ {
+  "file": "000017_Expert(Sparse_4)_【▲】_20261125_121508.akari",
+  "title": "EXAMPLE_000017_Expert_【▲】",
+  "level": "Expert",
+  "size": 1941
+ },
+ {
+  "file": "000018++_Hard(Sparse_3)_【▲++】_20261126_000959.akari",
+  "title": "EXAMPLE_000018++_Hard_【▲++】",
+  "level": "Hard",
+  "size": 1487
+ },
+ {
+  "file": "000018+_Hard(Full)_【▲+】_20261126_000837.akari",
+  "title": "EXAMPLE_000018+_Hard_【▲+】",
+  "level": "Hard",
+  "size": 1484
+ },
+ {
+  "file": "000018_Hard(Full)_【▲】_20261125_235840.akari",
+  "title": "EXAMPLE_000018_Hard_【▲】",
+  "level": "Hard",
+  "size": 1558
+ },
+ {
+  "file": "000019+_Hard(Sparse_11_16)_【仮面+】_20261126_094540.akari",
+  "title": "EXAMPLE_000019+_Hard_【仮面+】",
+  "level": "Hard",
+  "size": 1302
+ },
+ {
+  "file": "000019_Hard▲_【仮面】_20261126_093640.akari",
+  "title": "EXAMPLE_000019_Hard_【仮面】",
+  "level": "Hard",
+  "size": 1296
+ },
+ {
+  "file": "000020_Medium▲_【Anchor】_20261201_233344.akari",
+  "title": "EXAMPLE_000020_Medium_【Anchor】",
+  "level": "Medium",
+  "size": 1501
+ },
+ {
+  "file": "000021_Hard(Sparse_12_13)_【~Wave~321~】_20261201_234208.akari",
+  "title": "EXAMPLE_000021_Hard_【~Wave~321~】",
+  "level": "Hard",
+  "size": 1056
+ },
+ {
+  "file": "000022++_Medium(Full_7)_【七星势（其三）】_20261202_000744.akari",
+  "title": "EXAMPLE_000022++_Medium_【七星势（其三）】",
+  "level": "Medium",
+  "size": 1004
+ },
+ {
+  "file": "000022+_Medium(Full_7)_【七星势（其二）】_20261202_000045.akari",
+  "title": "EXAMPLE_000022+_Medium_【七星势（其二）】",
+  "level": "Medium",
+  "size": 690
+ },
+ {
+  "file": "000022_Hard(Full_7)_【七星势（其一）】_20261202_000020.akari",
+  "title": "EXAMPLE_000022_Hard_【七星势（其一）】",
+  "level": "Hard",
+  "size": 690
+ },
+ {
+  "file": "000023+_Expert(Sparse_41_87)_【SOX+】_20261207_001246.akari",
+  "title": "EXAMPLE_000023+_Expert_【SOX+】",
+  "level": "Expert",
+  "size": 5734
+ },
+ {
+  "file": "000023_Hard(Sparse_63_87)_【SOX】_20261207_000856.akari",
+  "title": "EXAMPLE_000023_Hard_【SOX】",
+  "level": "Hard",
+  "size": 5711
+ },
+ {
+  "file": "000024+_Expert(Sparse_57_66)_【Misplaced Windows+】_20261207_003342.akari",
+  "title": "EXAMPLE_000024+_Expert_【Misplaced Windows+】",
+  "level": "Expert",
+  "size": 4463
+ },
+ {
+  "file": "000024_Hard(Sparse_61_66)_【Misplaced Windows】_20261207_003251.akari",
+  "title": "EXAMPLE_000024_Hard_【Misplaced Windows】",
+  "level": "Hard",
+  "size": 4646
  }
 ]

@@ -79,8 +79,10 @@ class AkariDesignerApp {
         this.settingsDlg = null;
         this.settingsTab = null;
         this.digDlg = null;
-        this.digOpen = false;      // digging dialog open (undo disabled, board read-only)
+        this.digOpen = false;      // a digging dialog is on screen (the board stays editable)
         this.libraryWin = null;
+        this.examplesWin = null;   // the read-only EXAMPLES Bank sub-window
+        this._examples_notice_shown = false;
         this.graphWin = null;
         this.loginWin = null;
         this.profileWin = null;
@@ -89,7 +91,7 @@ class AkariDesignerApp {
         this.graphExtFiles = new Map();
         this._dig_undo = null;     // snapshot of clues before digging
         this._undo_stack = [];     // snapshots before operations
-        this.marks = new Set();    // 「×」 marks on the design board (not saved into .akari files)
+        this.marks = new Set();    // 「×」 marks on the design board (Not saved into .akari files)
         this._verified_unique = false;
         this._diff_busy = false;
         this.currentSource = null; // {kind:'local'|'ext', name} — for 「Save in place」
@@ -236,6 +238,7 @@ class AkariDesignerApp {
         $("btnSave").addEventListener("click", () => this.save_puzzle());
         $("btnQuickSave").addEventListener("click", () => this.quick_save_library());
         $("btnLibrary").addEventListener("click", () => this.open_library());
+        $("btnExamples").addEventListener("click", () => this.open_examples_bank());
         $("btnGraphBank").addEventListener("click", () => this.open_graph_bank());
         $("btnTestMode").addEventListener("click", () => this.enter_solve());
         this._attachMenu($("btnAccount"), () => this._account_menu_items());
@@ -263,30 +266,30 @@ class AkariDesignerApp {
         // ---- Add/Del Rows/Cols menu ----
         this._attachMenu($("btnAddDel"), [
             { label: "Add Row(s)", sub: [
-                { label: "Add Row(s) ↑↑  (at the top)", fn: () => this.insert_row(0, "top") },
-                { label: "Add Row(s) ↓↓  (at the bottom)", fn: () => this.insert_row(null, "bottom") },
+                { label: "Add Row(s) ↑↑  (At the top)", fn: () => this.insert_row(0, "top") },
+                { label: "Add Row(s) ↓↓  (At the bottom)", fn: () => this.insert_row(null, "bottom") },
                 { sep: true },
-                { label: "Add Row(s) ↑  (beside the reference cell)", fn: () => this.insert_row_rel("above") },
-                { label: "Add Row(s) ↓  (beside the reference cell)", fn: () => this.insert_row_rel("below") },
+                { label: "Add Row(s) ↑  (Beside the reference cell)", fn: () => this.insert_row_rel("above") },
+                { label: "Add Row(s) ↓  (Beside the reference cell)", fn: () => this.insert_row_rel("below") },
             ]},
             { label: "Add Col(s)", sub: [
-                { label: "Add Col(s) ←←  (at the left)", fn: () => this.insert_col(0, "leftmost") },
-                { label: "Add Col(s) →→  (at the right)", fn: () => this.insert_col(null, "rightmost") },
+                { label: "Add Col(s) ←←  (At the left)", fn: () => this.insert_col(0, "leftmost") },
+                { label: "Add Col(s) →→  (At the right)", fn: () => this.insert_col(null, "rightmost") },
                 { sep: true },
-                { label: "Add Col(s) ←  (beside the reference cell)", fn: () => this.insert_col_rel("left") },
-                { label: "Add Col(s) →  (beside the reference cell)", fn: () => this.insert_col_rel("right") },
+                { label: "Add Col(s) ←  (Beside the reference cell)", fn: () => this.insert_col_rel("left") },
+                { label: "Add Col(s) →  (Beside the reference cell)", fn: () => this.insert_col_rel("right") },
             ]},
             { label: "Del Row(s)", sub: [
-                { label: "Del Row(s) ↑↑  (at the top)", fn: () => this.delete_row(0, "top") },
-                { label: "Del Row(s) ↓↓  (at the bottom)", fn: () => this.delete_row(null, "bottom") },
+                { label: "Del Row(s) ↑↑  (At the top)", fn: () => this.delete_row(0, "top") },
+                { label: "Del Row(s) ↓↓  (At the bottom)", fn: () => this.delete_row(null, "bottom") },
                 { sep: true },
-                { label: "Del This Row  (always 1)", fn: () => this.delete_row_rel() },
+                { label: "Del This Row  (Always 1)", fn: () => this.delete_row_rel() },
             ]},
             { label: "Del Col(s)", sub: [
-                { label: "Del Col(s) ←←  (at the left)", fn: () => this.delete_col(0, "leftmost") },
-                { label: "Del Col(s) →→  (at the right)", fn: () => this.delete_col(null, "rightmost") },
+                { label: "Del Col(s) ←←  (At the left)", fn: () => this.delete_col(0, "leftmost") },
+                { label: "Del Col(s) →→  (At the right)", fn: () => this.delete_col(null, "rightmost") },
                 { sep: true },
-                { label: "Del This Col  (always 1)", fn: () => this.delete_col_rel() },
+                { label: "Del This Col  (Always 1)", fn: () => this.delete_col_rel() },
             ]},
             { sep: true },
             { label: "Clear the Reference Cell  (Esc)", fn: () => this.clear_anchor() },
@@ -301,7 +304,7 @@ class AkariDesignerApp {
         ]);
         // ---- Share the Link menu ----
         this._attachMenu($("btnShare"), [
-            { label: "Copy the link (opens as a puzzle)", fn: () => this.copy_url(false) },
+            { label: "Copy the link (Opens as a puzzle)", fn: () => this.copy_url(false) },
             { label: "Show the link...", fn: () => this.copy_url(true) },
             { label: "Puzzle code: used in the file name", fn: () => this.show_puzzle_code() },
         ]);
@@ -577,7 +580,7 @@ class AkariDesignerApp {
         document.getElementById("inpCount").value = n2;
         if (n2 !== n && !silent)
             this.status(`Only ${n2} can be added or deleted at once ` +
-                        `(current board, ${_maxDim()} × ${_maxDim()} limit).`);
+                        `(Current board, ${_maxDim()} × ${_maxDim()} limit).`);
         this._syncSpanLabel();
         return n2;
     }
@@ -765,7 +768,7 @@ class AkariDesignerApp {
         this.delete_col(this.anchor[1], "the reference cell", 1);
     }
     _need_anchor() {
-        this.status("Please select a 「Reference Cell」 first (left-click any cell).");
+        this.status("Please select a 「Reference Cell」 first (Left-click any cell).");
         bell();
     }
 
@@ -852,7 +855,8 @@ class AkariDesignerApp {
         if (this._undo_stack.length > AkariDesignerApp.UNDO_CAP) this._undo_stack.shift();
     }
     undo() {
-        if (this.digOpen) { bell(); return; }   // board data is read-only for the digging worker
+        // v1.3.1: the digging dialog no longer locks the board (the digging
+        // runs on a snapshot), so Undo stays available while it computes.
         if (this._edit_locked("Undo")) return;
         if (!this._undo_stack.length) {
             this.status("Nothing can be undone!");
@@ -1295,7 +1299,7 @@ Object.assign(AkariDesignerApp.prototype, {
                 `All ${p.clues.size} clue numbers will be removed; the walls ` +
                 "stay as they are, as 「No Clue」 walls.\n\n" +
                 "This is meant for redesigning the clues of a finished shape " +
-                "(for instance with the same walls but new logic).\n" +
+                "(For instance with the same walls but new logic).\n" +
                 "「↩ Undo (Ctrl+Z)」 can bring the clues back."))
             return;
         this._push_undo("Clear All Clues");
@@ -1398,7 +1402,7 @@ Object.assign(AkariDesignerApp.prototype, {
         //     Not Wall cells is bound to have MULTIPLE SOLUTIONS.
         if (_noClueMultiple(tmp)) {
             this._verified_unique = false;
-            this.status("Determination ①:MULTIPLE SOLUTIONS ✘ (no clue at all)");
+            this.status("Determination ①:MULTIPLE SOLUTIONS ✘ (No clue at all)");
             await dlgAlert(
                 "Solvability Determination",
                 "MULTIPLE SOLUTIONS ✘:\n" +
@@ -1542,7 +1546,7 @@ Object.assign(AkariDesignerApp.prototype, {
             "",
             "Where 「shallow」 ends (v1.3.0, quantitatively):",
             "     T4 = an assumption whose contradiction appears inside ONE",
-            "          propagation closure (assumption depth 1).",
+            "          propagation closure (Assumption depth 1).",
             "     T5 = a position that needs assumption depth 2 or more;",
             "          it is counted by the number of branch points on the",
             "          cheapest path, so a 2-way, 3-way or 4-way choice at",
@@ -1654,14 +1658,23 @@ Object.assign(AkariDesignerApp.prototype, {
         this.board.build(this.puzzle);
         this._after_resize();
         this._redraw();
-        this.status(`Opened: ${source}(${p.rows} × ${p.cols}, ${paradigm === "walls" ? "Clues First" : "Lights First"})`);
+        this.status(`Opened: ${source}(${p.rows} × ${p.cols}, ${paradigm === "walls" ? "Clues First" : "Lights First"})` +
+                    (sourceRef && sourceRef.kind === "example"
+                        ? "\nThis is a read-only EXAMPLES Bank puzzle: saving will create a copy in your Akari Bank."
+                        : ""));
         this.zoomBar.refresh();
     },
 
     async save_puzzle() {
         /* Save the board. With 「Save in place」 on, a board that came from
          * the Local Bank or the External Bank is written straight back into
-         * that entry instead of asking for a new name (quest item 9.(0)). */
+         * that entry instead of asking for a new name (quest item 9.(0)).
+         * A board opened from the EXAMPLES Bank is NEVER written back: it
+         * always goes through 「Save As」, i.e. a new name in the Local Bank. */
+        if (this.currentSource && this.currentSource.kind === "example") {
+            await this._save_example_copy();
+            return;
+        }
         if (S.save_in_place && this.currentSource &&
             ["local", "ext"].includes(this.currentSource.kind)) {
             try {
@@ -1692,8 +1705,35 @@ Object.assign(AkariDesignerApp.prototype, {
         this.status(`Akari saved: ${name}.akari (Check the Downloads folder)`);
     },
 
+    async _example_notice() {
+        /* The first time a puzzle from the EXAMPLES Bank is saved, say plainly
+         * that the example itself is never overwritten. */
+        if (this._examples_notice_shown) return;
+        this._examples_notice_shown = true;
+        await dlgAlert("EXAMPLES Bank",
+            "This puzzle comes from the EXAMPLES Bank; saving will create a copy in your Akari Bank.");
+    },
+
+    async _save_example_copy() {
+        /* 「Save As」 for a puzzle opened from the EXAMPLES Bank: always a NEW
+         * name in the Local Bank, never the example file. */
+        await this._example_notice();
+        const name = await this.auto_filename();
+        const bank = bankLoad();
+        let finalName = name, i = 1;
+        while (finalName + ".akari" in bank) finalName = `${name}_${++i}`;
+        bank[finalName + ".akari"] = this._save_text();
+        bankSave(bank);
+        this.status(`Saved as a copy in Akari Bank: ${finalName}.akari ` +
+                    "(The EXAMPLES Bank file was not touched.)");
+        this._refresh_library();
+        return finalName + ".akari";
+    },
+
     async quick_save_library() {
         /* Saving into Akari Bank via one-click: automatically named. */
+        if (this.currentSource && this.currentSource.kind === "example")
+            await this._example_notice();
         const name = await this.auto_filename();
         const bank = bankLoad();
         let finalName = name, i = 1;
@@ -1778,7 +1818,7 @@ Object.assign(AkariDesignerApp.prototype, {
         let note = "";
         if (holes)
             note = `\n\nCAUTION: ${holes} hole(s) cannot be carried by this ` +
-                   "link format; they are sent as plain walls (they block the " +
+                   "link format; they are sent as plain walls (They block the " +
                    "light in the same way) and come back as unnumbered walls.";
         if (p.lights.size)
             note += "\nThe link carries the puzzle, not the answer, so the " +
@@ -1940,6 +1980,13 @@ Object.assign(AkariDesignerApp.prototype, {
     },
     _refresh_library() { if (this.libraryWin) this.libraryWin.refresh(); },
 
+    // ---------------- EXAMPLES Bank (v1.3.1) ----------------
+    open_examples_bank() {
+        if (this.examplesWin) { this.examplesWin.bringToFront(); return; }
+        this.examplesWin = new ExamplesBankWindow(this);
+    },
+    _refresh_examples_bank() { if (this.examplesWin) this.examplesWin.refresh(); },
+
     // ---------------- Akari Graph Bank (v1.3.0) ----------------
     open_graph_bank() {
         if (this.graphWin) { this.graphWin.bringToFront(); return; }
@@ -1949,7 +1996,7 @@ Object.assign(AkariDesignerApp.prototype, {
 
     // ---------------- Output graphs ----------------
     async export_image(with_lights, bank = true) {
-        /* Output the graph. With `bank=true` (the default) the file goes into
+        /* Output the graph. With `bank=true` (The default) the file goes into
          * the 「Akari Graph Bank」 (IndexedDB in the browser), exactly as
          * 「⚡ Save into Akari Bank」 does for .akari files (quest item 9.(3));
          * the download variant is still offered. */
@@ -2023,6 +2070,15 @@ Object.assign(AkariDesignerApp.prototype, {
             } else if (pending && !hasCode && A.forgetPendingLogin) {
                 A.forgetPendingLogin();
             }
+            if (hasCode || pending) {
+                // The authorisation code has been used; do not leave it in the
+                // address bar, where a refresh would replay it.
+                try {
+                    if (typeof history !== "undefined" && history.replaceState)
+                        history.replaceState(null, "",
+                            location.pathname + (location.hash || ""));
+                } catch (e) { /* the address bar is a convenience */ }
+            }
             this.account = A.currentAccount ? A.currentAccount(this.vault) : null;
         } catch (e) {
             this.vault = null;
@@ -2066,7 +2122,7 @@ Object.assign(AkariDesignerApp.prototype, {
         if (this.profileWin) this.profileWin.reload();
         const describe = (A && typeof A.describe === "function")
             ? A.describe(this.account)
-            : (this.account ? this.account.name : "Guest (not signed in)");
+            : (this.account ? this.account.name : "Guest (Not signed in)");
         this.status(`Signed in as: ${describe}`);
     },
 
@@ -2081,7 +2137,7 @@ Object.assign(AkariDesignerApp.prototype, {
         const A = _accounts();
         const acc = this.account;
         const describe = (A && typeof A.describe === "function")
-            ? A.describe(acc) : (acc ? (acc.name || "Account") : "Guest (not signed in)");
+            ? A.describe(acc) : (acc ? (acc.name || "Account") : "Guest (Not signed in)");
         const items = [
             { label: `👤 ${describe}`, fn: () => {}, disabled: true },
             { sep: true },
