@@ -48,7 +48,7 @@ const FLASH_RED = "#FF8A80";      // Soft red for conflict flashing
 const FLASH_GOOD = "#C8E6C9";     // Light green for completion celebration
 const FLASH_GOLD = "#FFE082";     // Gold for completion celebration
 
-const APP_VERSION = "1.3.1_WEB";  // Web Edition revision 1.3.1, based on the v1.3.0_EXE desktop layer
+const APP_VERSION = "1.3.2_WEB";  // Web Edition revision 1.3.2, based on the v1.3.0_EXE desktop layer
 
 const SETTINGS_KEY = "akari_settings";
 
