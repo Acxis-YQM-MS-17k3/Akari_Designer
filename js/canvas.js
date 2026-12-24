@@ -315,10 +315,29 @@ class BoardView {
                 if (this._flashMap.has(key)) color = this._flashMap.get(key);
                 const x0 = c * cs + 1, y0 = r * cs + 1;
                 ctx.fillStyle = color;
+                const alpha = (t === WHITE && this._lightAlpha) ? this._lightAlpha(key) : 1;
+                if (alpha < 1) {
+                    ctx.fillStyle = C("unlit"); ctx.fillRect(x0, y0, cs, cs);
+                    ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = color;
+                }
                 ctx.fillRect(x0, y0, cs, cs);
+                if (alpha < 1) ctx.restore();
                 ctx.strokeStyle = C("grid");
                 ctx.lineWidth = 1;
                 ctx.strokeRect(x0 + 0.5, y0 + 0.5, cs - 1, cs - 1);
+                if (t === WALL) {
+                    // Gallery-wall bevel: light on the upper/left cut edge,
+                    // shade on the lower/right edge. Clues are drawn afterwards.
+                    ctx.save();
+                    ctx.lineWidth = Math.max(1, cs / 24);
+                    ctx.strokeStyle = "rgba(255,255,255,.22)";
+                    ctx.beginPath(); ctx.moveTo(x0 + 1, y0 + cs - 1);
+                    ctx.lineTo(x0 + 1, y0 + 1); ctx.lineTo(x0 + cs - 1, y0 + 1); ctx.stroke();
+                    ctx.strokeStyle = "rgba(0,0,0,.36)";
+                    ctx.beginPath(); ctx.moveTo(x0 + cs - 1, y0 + 1);
+                    ctx.lineTo(x0 + cs - 1, y0 + cs - 1); ctx.lineTo(x0 + 1, y0 + cs - 1); ctx.stroke();
+                    ctx.restore();
+                }
             }
         }
         // ---- Clues ----
